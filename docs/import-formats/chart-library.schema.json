@@ -1,0 +1,245 @@
+{
+  "$id": "https://nutsight.local/schemas/chart-library.schema.json",
+  "title": "Nutsight chart library",
+  "description": "Preflop range charts. Each chart maps hand classes to action frequencies; any remaining frequency is fold.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "type": "string",
+      "const": "chart-library"
+    },
+    "version": {
+      "default": 1,
+      "type": "number",
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "charts": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source": {
+            "type": "string"
+          },
+          "tags": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notes": {
+            "type": "string"
+          },
+          "context": {
+            "type": "object",
+            "properties": {
+              "gameType": {
+                "default": "cash",
+                "type": "string",
+                "enum": [
+                  "cash",
+                  "mtt",
+                  "sng",
+                  "spin"
+                ]
+              },
+              "tableSize": {
+                "default": 6,
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 10
+              },
+              "effectiveStackBB": {
+                "default": 100,
+                "description": "Effective stack in big blinds, or [min, max] for a stack range.",
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      }
+                    ],
+                    "items": false,
+                    "minItems": 2,
+                    "maxItems": 2
+                  }
+                ]
+              },
+              "anteBB": {
+                "description": "Ante per player in big blinds (e.g. 0.125).",
+                "type": "number",
+                "minimum": 0
+              },
+              "heroPosition": {
+                "type": "string",
+                "enum": [
+                  "UTG",
+                  "UTG1",
+                  "UTG2",
+                  "UTG3",
+                  "LJ",
+                  "HJ",
+                  "CO",
+                  "BTN",
+                  "SB",
+                  "BB"
+                ],
+                "description": "Position of the player whose decision this chart describes."
+              },
+              "villainPosition": {
+                "description": "Main opponent position, if the chart is vs a specific seat.",
+                "type": "string",
+                "enum": [
+                  "UTG",
+                  "UTG1",
+                  "UTG2",
+                  "UTG3",
+                  "LJ",
+                  "HJ",
+                  "CO",
+                  "BTN",
+                  "SB",
+                  "BB"
+                ]
+              },
+              "preflopLine": {
+                "default": [],
+                "description": "Preflop actions before hero acts, folds omitted, as \"POS:action[:size]\". [] = hero is first in (RFI); [\"CO:raise\"] = hero faces a CO open; [\"CO:raise\",\"BTN:raise\"] = hero faces open + 3-bet.",
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^(UTG|UTG1|UTG2|UTG3|LJ|HJ|CO|BTN|SB|BB):(call|limp|raise|allin)(:[^\\s,]+)?$"
+                }
+              },
+              "icm": {
+                "description": "True if the chart accounts for ICM (tournament payout pressure).",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "heroPosition"
+            ]
+          },
+          "actions": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "pattern": "^(fold|check|call|limp|raise|allin)(:[^\\s,]+)?$",
+                  "description": "Action key: fold|check|call|limp|raise|allin with optional sizing suffix, e.g. \"raise:2.5bb\", \"raise:3x\", \"allin\"."
+                },
+                "label": {
+                  "type": "string"
+                },
+                "color": {
+                  "type": "string",
+                  "pattern": "^#[0-9a-fA-F]{6}$"
+                }
+              },
+              "required": [
+                "key"
+              ]
+            },
+            "description": "Legend of non-fold actions in display order. Fold is implicit (= 1 - sum of frequencies)."
+          },
+          "rangeText": {
+            "description": "Range per action in standard notation: \"AA\", \"AKs\", \"AKo\", \"TT+\", \"A5s-A2s\", \"ATs+\", \"AhKh\"; weights as \"AKs:0.5\" or \"AKs:50%\". A hand in two actions must have frequencies summing to <= 1.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^(fold|check|call|limp|raise|allin)(:[^\\s,]+)?$",
+              "description": "Action key: fold|check|call|limp|raise|allin with optional sizing suffix, e.g. \"raise:2.5bb\", \"raise:3x\", \"allin\"."
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "cells": {
+            "description": "Per hand-class overrides that replace the whole cell, e.g. { \"A5o\": { \"raise:2.5bb\": 0.5, \"call\": 0.25 } }.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^(fold|check|call|limp|raise|allin)(:[^\\s,]+)?$",
+                "description": "Action key: fold|check|call|limp|raise|allin with optional sizing suffix, e.g. \"raise:2.5bb\", \"raise:3x\", \"allin\"."
+              },
+              "additionalProperties": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              }
+            }
+          },
+          "combos": {
+            "description": "Per combo overrides, e.g. { \"AhKh\": { \"allin\": 1 } }. Rarely needed.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^(fold|check|call|limp|raise|allin)(:[^\\s,]+)?$",
+                "description": "Action key: fold|check|call|limp|raise|allin with optional sizing suffix, e.g. \"raise:2.5bb\", \"raise:3x\", \"allin\"."
+              },
+              "additionalProperties": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              }
+            }
+          }
+        },
+        "required": [
+          "name",
+          "context",
+          "actions"
+        ]
+      }
+    }
+  },
+  "required": [
+    "kind",
+    "name",
+    "charts"
+  ]
+}

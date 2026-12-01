@@ -1,0 +1,8 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+.vite/
+# local real hand histories may contain private data
+packages/core/test/fixtures/hh/real/

@@ -1,0 +1,74 @@
+Poker Hand #RC1000000001: Hold'em No Limit ($0.25/$0.5) - 2024/03/17 10:20:30
+Table 'NLHGold5' 6-max Seat #2 is the button
+Seat 1: 4f2a9c1e ($48.2 in chips)
+Seat 2: Hero ($50 in chips)
+Seat 3: b7d3e8a0 ($62.15 in chips)
+Seat 5: 9e1c5d77 ($50 in chips)
+b7d3e8a0: posts small blind $0.25
+9e1c5d77: posts big blind $0.5
+*** HOLE CARDS ***
+Dealt to 4f2a9c1e 
+Dealt to Hero [Td Th]
+Dealt to b7d3e8a0 
+Dealt to 9e1c5d77 
+4f2a9c1e: folds
+Hero: raises $1 to $1.5
+b7d3e8a0: folds
+9e1c5d77: raises $5 to $6.5
+Hero: raises $43.5 to $50 and is all-in
+9e1c5d77: calls $43.5 and is all-in
+9e1c5d77: shows [Ac Kc]
+Hero: shows [Td Th]
+*** FIRST FLOP *** [2c 7s Jc]
+*** FIRST TURN *** [2c 7s Jc] [3d]
+*** FIRST RIVER *** [2c 7s Jc 3d] [8h]
+*** SECOND FLOP *** [Kd 5h 6s]
+*** SECOND TURN *** [Kd 5h 6s] [9c]
+*** SECOND RIVER *** [Kd 5h 6s 9c] [4d]
+*** SHOWDOWN ***
+Hero collected $48.62 from pot
+9e1c5d77 collected $48.63 from pot
+*** SUMMARY ***
+Total pot $100.25 | Rake $3 | Jackpot $0 | Bingo $0 | Fortune $0 | Tax $0
+Board 1 [2c 7s Jc 3d 8h]
+Board 2 [Kd 5h 6s 9c 4d]
+Seat 1: 4f2a9c1e folded before Flop (didn't bet)
+Seat 2: Hero (button) showed [Td Th] and won ($48.62) with a pair of Tens
+Seat 3: b7d3e8a0 (small blind) folded before Flop
+Seat 5: 9e1c5d77 (big blind) showed [Ac Kc] and won ($48.63) with a pair of Kings
+
+
+
+Poker Hand #RC1000000002: Hold'em No Limit ($0.25/$0.5) - 2024/03/17 10:21:45
+Table 'NLHGold5' 6-max Seat #3 is the button
+Seat 1: 4f2a9c1e ($48.2 in chips)
+Seat 2: Hero ($48.62 in chips)
+Seat 3: b7d3e8a0 ($61.9 in chips)
+Seat 5: 9e1c5d77 ($48.63 in chips)
+9e1c5d77: posts small blind $0.25
+4f2a9c1e: posts big blind $0.5
+*** HOLE CARDS ***
+Dealt to 4f2a9c1e 
+Dealt to Hero [Qs Js]
+Dealt to b7d3e8a0 
+Dealt to 9e1c5d77 
+Hero: calls $0.5
+b7d3e8a0: raises $1.5 to $2
+9e1c5d77: folds
+4f2a9c1e: folds
+Hero: calls $1.5
+*** FLOP *** [Ts 9s 2d]
+Hero: checks
+b7d3e8a0: bets $1.5
+Hero: raises $5 to $6.5
+b7d3e8a0: folds
+Uncalled bet ($5) returned to Hero
+*** SHOWDOWN ***
+Hero collected $7.58 from pot
+*** SUMMARY ***
+Total pot $7.75 | Rake $0.17 | Jackpot $0 | Bingo $0 | Fortune $0 | Tax $0
+Board [Ts 9s 2d]
+Seat 1: 4f2a9c1e (big blind) folded before Flop
+Seat 2: Hero won ($7.58)
+Seat 3: b7d3e8a0 (button) folded on the Flop
+Seat 5: 9e1c5d77 (small blind) folded before Flop

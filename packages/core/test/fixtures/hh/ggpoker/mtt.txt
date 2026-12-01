@@ -1,0 +1,36 @@
+Poker Hand #TM3000000001: Tournament #170000001, Daily Special $10.8 Hold'em No Limit - Level12(600/1,200(1,200)) - 2024/03/17 11:00:00
+Table '25' 8-max Seat #6 is the button
+Seat 2: a1b2c3d4 (35,400 in chips)
+Seat 4: Hero (28,000 in chips)
+Seat 6: e5f6a7b8 (51,250 in chips)
+Seat 7: c9d0e1f2 (14,800 in chips)
+a1b2c3d4: posts the ante 1,200
+c9d0e1f2: posts small blind 600
+a1b2c3d4: posts big blind 1,200
+*** HOLE CARDS ***
+Dealt to a1b2c3d4 
+Dealt to Hero [7h 7d]
+Dealt to e5f6a7b8 
+Dealt to c9d0e1f2 
+Hero: raises 1,200 to 2,400
+e5f6a7b8: folds
+c9d0e1f2: folds
+a1b2c3d4: calls 1,200
+*** FLOP *** [Qs 7c 2d]
+a1b2c3d4: checks
+Hero: bets 1,800
+a1b2c3d4: calls 1,800
+*** TURN *** [Qs 7c 2d] [Th]
+a1b2c3d4: checks
+Hero: bets 4,900
+a1b2c3d4: folds
+Uncalled bet (4,900) returned to Hero
+*** SHOWDOWN ***
+Hero collected 10,200 from pot
+*** SUMMARY ***
+Total pot 10,200 | Rake 0 | Jackpot 0 | Bingo 0 | Fortune 0 | Tax 0
+Board [Qs 7c 2d Th]
+Seat 2: a1b2c3d4 (big blind) folded on the Turn
+Seat 4: Hero won (10,200)
+Seat 6: e5f6a7b8 (button) folded before Flop
+Seat 7: c9d0e1f2 (small blind) folded before Flop

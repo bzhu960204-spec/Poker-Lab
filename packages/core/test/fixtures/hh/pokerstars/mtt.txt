@@ -1,0 +1,72 @@
+PokerStars Hand #250000000100: Tournament #3600000001, $10+$1 USD Hold'em No Limit - Level VIII (150/300) - 2024/03/16 1:05:00 CET [2024/03/15 20:05:00 ET]
+Table '3600000001 7' 9-max Seat #3 is the button
+Seat 1: ShortStack (1500 in chips)
+Seat 3: Hero (12000 in chips)
+Seat 5: MidStack (3500 in chips)
+Seat 8: BigBlindGuy (9000 in chips)
+ShortStack: posts the ante 30
+Hero: posts the ante 30
+MidStack: posts the ante 30
+BigBlindGuy: posts the ante 30
+MidStack: posts small blind 150
+BigBlindGuy: posts big blind 300
+*** HOLE CARDS ***
+Dealt to Hero [Ac Qc]
+ShortStack: raises 1170 to 1470 and is all-in
+Hero: raises 2430 to 3900
+MidStack: calls 3320 and is all-in
+BigBlindGuy: folds
+Uncalled bet (430) returned to Hero
+*** FLOP *** [Qd 9h 4c]
+*** TURN *** [Qd 9h 4c] [2s]
+*** RIVER *** [Qd 9h 4c 2s] [Kc]
+*** SHOW DOWN ***
+ShortStack: shows [Jh Jd] (a pair of Jacks)
+Hero: shows [Ac Qc] (a pair of Queens)
+MidStack: shows [Kh Ks] (three of a kind, Kings)
+MidStack collected 4000 from side pot
+MidStack collected 4830 from main pot
+*** SUMMARY ***
+Total pot 8830 Main pot 4830. Side pot 4000. | Rake 0
+Board [Qd 9h 4c 2s Kc]
+Seat 1: ShortStack showed [Jh Jd] and lost with a pair of Jacks
+Seat 3: Hero (button) showed [Ac Qc] and lost with a pair of Queens
+Seat 5: MidStack (small blind) showed [Kh Ks] and won (8830) with three of a kind, Kings
+Seat 8: BigBlindGuy (big blind) folded before Flop
+
+
+
+PokerStars Hand #250000000101: Tournament #3600000001, $10+$1 USD Hold'em No Limit - Level VIII (150/300) - 2024/03/16 1:06:10 CET [2024/03/15 20:06:10 ET]
+Table '3600000001 7' 9-max Seat #5 is the button
+Seat 3: Hero (8500 in chips)
+Seat 5: MidStack (8830 in chips)
+Seat 8: BigBlindGuy (8670 in chips)
+Hero: posts the ante 30
+MidStack: posts the ante 30
+BigBlindGuy: posts the ante 30
+BigBlindGuy: posts small blind 150
+Hero: posts big blind 300
+*** HOLE CARDS ***
+Dealt to Hero [Kc Jc]
+MidStack: raises 300 to 600
+BigBlindGuy: folds
+Hero: calls 300
+*** FLOP *** [Jh 8c 3d]
+Hero: checks
+MidStack: bets 450
+Hero: calls 450
+*** TURN *** [Jh 8c 3d] [5s]
+Hero: checks
+MidStack: checks
+*** RIVER *** [Jh 8c 3d 5s] [Td]
+Hero: bets 1200
+MidStack: folds
+Uncalled bet (1200) returned to Hero
+Hero collected 2340 from pot
+Hero: doesn't show hand
+*** SUMMARY ***
+Total pot 2340 | Rake 0
+Board [Jh 8c 3d 5s Td]
+Seat 3: Hero (big blind) collected (2340)
+Seat 5: MidStack (button) folded on the River
+Seat 8: BigBlindGuy (small blind) folded before Flop

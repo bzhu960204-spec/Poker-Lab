@@ -1,0 +1,104 @@
+PokerStars Hand #250000000001: Hold'em No Limit ($0.05/$0.10 USD) - 2024/03/15 21:10:05 CET [2024/03/15 16:10:05 ET]
+Table 'Aludra III' 6-max Seat #4 is the button
+Seat 1: Villain1 ($10.23 in chips)
+Seat 2: Hero ($10 in chips)
+Seat 3: SitOutGuy ($9.45 in chips) is sitting out
+Seat 4: Player4 ($12.67 in chips)
+Seat 5: Player5 ($3.10 in chips)
+Seat 6: Player6 ($10.50 in chips)
+Player5: posts small blind $0.05
+Player6: posts big blind $0.10
+*** HOLE CARDS ***
+Dealt to Hero [Ah Kd]
+Villain1: folds
+Hero: raises $0.20 to $0.30
+Player4: calls $0.30
+Player5: folds
+Player6: raises $0.90 to $1.20
+Hero: calls $0.90
+Player4: folds
+*** FLOP *** [7c 8d 2h]
+Player6: bets $1.50
+Hero: raises $3 to $4.50
+Player6: calls $3
+*** TURN *** [7c 8d 2h] [Kh]
+Player6: checks
+Hero: bets $4.30 and is all-in
+Player6: calls $4.30
+*** RIVER *** [7c 8d 2h Kh] [3s]
+*** SHOW DOWN ***
+Player6: shows [Qs Qd] (a pair of Queens)
+Hero: shows [Ah Kd] (a pair of Kings)
+Hero collected $19.70 from pot
+*** SUMMARY ***
+Total pot $20.35 | Rake $0.65
+Board [7c 8d 2h Kh 3s]
+Seat 1: Villain1 folded before Flop (didn't bet)
+Seat 2: Hero showed [Ah Kd] and won ($19.70) with a pair of Kings
+Seat 3: SitOutGuy is sitting out
+Seat 4: Player4 (button) folded before Flop
+Seat 5: Player5 (small blind) folded before Flop
+Seat 6: Player6 (big blind) showed [Qs Qd] and lost with a pair of Queens
+
+
+
+PokerStars Hand #250000000002: Hold'em No Limit ($0.05/$0.10 USD) - 2024/03/15 21:11:30 CET [2024/03/15 16:11:30 ET]
+Table 'Aludra III' 6-max Seat #5 is the button
+Seat 1: Villain1 ($10.23 in chips)
+Seat 2: Hero ($19.70 in chips)
+Seat 4: Player4 ($12.37 in chips)
+Seat 5: Player5 ($3.05 in chips)
+Seat 6: Player6 ($10 in chips)
+Player6: posts small blind $0.05
+Villain1: posts big blind $0.10
+*** HOLE CARDS ***
+Dealt to Hero [9s 9c]
+Hero: raises $0.15 to $0.25
+Player4: folds
+Player5: folds
+Player6: folds
+Villain1: calls $0.15
+*** FLOP *** [Jd 4c 4s]
+Villain1: checks
+Hero: bets $0.30
+Villain1: raises $0.70 to $1
+Hero: folds
+Uncalled bet ($0.70) returned to Villain1
+Villain1 collected $1.10 from pot
+Villain1: doesn't show hand
+*** SUMMARY ***
+Total pot $1.15 | Rake $0.05
+Board [Jd 4c 4s]
+Seat 1: Villain1 (big blind) collected ($1.10)
+Seat 2: Hero folded on the Flop
+Seat 4: Player4 folded before Flop (didn't bet)
+Seat 5: Player5 (button) folded before Flop (didn't bet)
+Seat 6: Player6 (small blind) folded before Flop
+
+
+
+PokerStars Hand #250000000003: Hold'em No Limit ($0.05/$0.10 USD) - 2024/03/15 21:12:40 CET [2024/03/15 16:12:40 ET]
+Table 'Aludra III' 6-max Seat #6 is the button
+Seat 1: Villain1 ($11.23 in chips)
+Seat 2: Hero ($19.15 in chips)
+Seat 4: Player4 ($12.37 in chips)
+Seat 5: Player5 ($3.05 in chips)
+Seat 6: Player6 ($9.95 in chips)
+Villain1: posts small blind $0.05
+Hero: posts big blind $0.10
+*** HOLE CARDS ***
+Dealt to Hero [7d 2c]
+Player4: folds
+Player5: folds
+Player6: folds
+Villain1: folds
+Uncalled bet ($0.05) returned to Hero
+Hero collected $0.10 from pot
+Hero: doesn't show hand
+*** SUMMARY ***
+Total pot $0.10 | Rake $0
+Seat 1: Villain1 (small blind) folded before Flop
+Seat 2: Hero (big blind) collected ($0.10)
+Seat 4: Player4 folded before Flop (didn't bet)
+Seat 5: Player5 folded before Flop (didn't bet)
+Seat 6: Player6 (button) folded before Flop (didn't bet)

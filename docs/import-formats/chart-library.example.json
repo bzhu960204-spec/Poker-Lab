@@ -1,0 +1,70 @@
+{
+  "kind": "chart-library",
+  "version": 1,
+  "name": "Sample 6-max charts",
+  "source": "Illustrative example for the import format — NOT solver output",
+  "description": "Shows every feature of the format: per-action range text, mixed frequencies, cell and combo overrides.",
+  "charts": [
+    {
+      "id": "cash-6max-100bb-co-rfi",
+      "name": "6max 100bb CO RFI",
+      "tags": ["cash", "6max", "100bb", "RFI"],
+      "context": {
+        "gameType": "cash",
+        "tableSize": 6,
+        "effectiveStackBB": 100,
+        "heroPosition": "CO",
+        "preflopLine": []
+      },
+      "actions": [{ "key": "raise:2.3bb", "label": "Raise 2.3bb", "color": "#e5484d" }],
+      "rangeText": {
+        "raise:2.3bb": "22+, A2s+, K9s+, Q9s+, J9s+, T8s+, 97s+, 86s+, 76s, 65s, 54s, ATo+, KJo+, QJo"
+      },
+      "cells": {
+        "A9o": { "raise:2.3bb": 0.5 },
+        "KTo": { "raise:2.3bb": 0.25 }
+      }
+    },
+    {
+      "id": "cash-6max-100bb-bb-vs-btn",
+      "name": "6max 100bb BB vs BTN open",
+      "tags": ["cash", "6max", "100bb", "vs-RFI"],
+      "context": {
+        "gameType": "cash",
+        "tableSize": 6,
+        "effectiveStackBB": 100,
+        "heroPosition": "BB",
+        "villainPosition": "BTN",
+        "preflopLine": ["BTN:raise:2.5bb"]
+      },
+      "actions": [
+        { "key": "raise:11bb", "label": "3-bet 11bb" },
+        { "key": "call", "label": "Call" }
+      ],
+      "rangeText": {
+        "raise:11bb": "QQ+, AKs, AKo, A5s:0.5, A4s:0.5, K9s:0.3",
+        "call": "JJ-22, AQs-A6s, A3s-A2s, A5s:0.5, A4s:0.5, KQs-KTs, K8s-K2s, K9s:0.7, Q2s+, J4s+, T6s+, 96s+, 85s+, 74s+, 63s+, 53s+, 43s, AQo-A2o, K8o+, Q9o+, J9o+, T8o+, 98o"
+      },
+      "combos": {
+        "AhKh": { "raise:11bb": 1 }
+      }
+    },
+    {
+      "id": "mtt-10bb-sb-push",
+      "name": "MTT 10bb SB push/fold",
+      "tags": ["mtt", "push-fold", "10bb"],
+      "context": {
+        "gameType": "mtt",
+        "tableSize": 9,
+        "effectiveStackBB": [9, 11],
+        "anteBB": 0.125,
+        "heroPosition": "SB",
+        "preflopLine": []
+      },
+      "actions": [{ "key": "allin", "label": "Jam" }],
+      "rangeText": {
+        "allin": "22+, A2+, K5s+, K9o+, Q8s+, QTo+, J8s+, JTo, T8s+, 98s, 87s"
+      }
+    }
+  ]
+}
