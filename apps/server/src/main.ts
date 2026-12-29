@@ -34,12 +34,17 @@ const store = new LibraryStore(join(dataDir, 'nutsight.db'), {
   },
 });
 
-try {
-  const snap = autoSnapshot(store, backupsDir);
-  if (snap) console.log(`[nutsight] snapshot ${join(backupsDir, snap.name)}`);
-} catch (e) {
-  console.error('[nutsight] automatic snapshot failed:', (e as Error).message);
-}
+const dailySnapshot = () => {
+  try {
+    const snap = autoSnapshot(store, backupsDir);
+    if (snap) console.log(`[nutsight] snapshot ${join(backupsDir, snap.name)}`);
+  } catch (e) {
+    console.error('[nutsight] automatic snapshot failed:', (e as Error).message);
+  }
+};
+dailySnapshot();
+// The server often runs for days (dev server, a window left open): keep taking the daily snapshot.
+setInterval(dailySnapshot, 3600_000).unref();
 
 const api = createApiHandler({ store, backupsDir });
 const web = values.web

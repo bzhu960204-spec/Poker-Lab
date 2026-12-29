@@ -1,12 +1,24 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import { type Hand, type HandAnalysis, POSITIONS, analyzeHand, comboIndex, parseCard, parseRange } from '@nutsight/core';
+import {
+  type Hand,
+  type HandAnalysis,
+  POSITIONS,
+  analyzeHand,
+  asPlayer,
+  comboIndex,
+  computeLedger,
+  dealtPlayers,
+  isDateUnknown,
+  parseCard,
+  parseRange,
+} from '@nutsight/core';
 import { StarButton } from '../components/LibraryEditing';
 import { CardList } from '../components/PlayingCard';
 import { formatAmount, useAmountUnit } from '../lib/amount';
 import { SeverityBadge } from '../components/Deviation';
 import { decisionTitle, useDeviationAnalysis } from '../lib/analysis';
-import { gameLabel } from '../lib/handLabels';
+import { gameLabel, handDateLabel } from '../lib/handLabels';
 import { matchHref } from '../lib/match';
 import { isStarred, useHands, useLibraryInfo, useMatches } from '../lib/queries';
 
@@ -17,10 +29,38 @@ const POT_TYPES = ['walk', 'limped', 'SRP', '3bet', '4bet+'];
 const DEVIATIONS = ['deviation', 'error', 'inaccuracy', 'sizing', 'ok', 'no chart'];
 
 /** Filters live in the URL so they survive opening a hand and coming back, and can be linked to. */
-const FILTER_KEYS = ['site', 'game', 'position', 'scenario', 'potType', 'result', 'deviation', 'range', 'q', 'match', 'starred', 'all'] as const;
+const FILTER_KEYS = [
+  'site',
+  'game',
+  'position',
+  'scenario',
+  'potType',
+  'result',
+  'deviation',
+  'range',
+  'q',
+  'match',
+  'starred',
+  'from',
+  'to',
+  'all',
+  'as',
+] as const;
 type FilterKey = (typeof FILTER_KEYS)[number];
+/** Keys that are a point of view rather than a filter ("Clear" keeps them). */
+const VIEW_KEYS: readonly FilterKey[] = ['all', 'as'];
+
+type SortKey = 'date' | 'pot' | 'net';
+const SORT_KEYS: SortKey[] = ['date', 'pot', 'net'];
 
 const hasHero = (h: Hand) => h.ohh.hero_player_id != null;
+const pad2 = (n: number) => String(n).padStart(2, '0');
+/** Local calendar day of a hand ("2026-12-29"), or undefined when its date is unknown. */
+const localDay = (h: Hand) => {
+  if (isDateUnknown(h)) return undefined;
+  const d = new Date(h.ohh.start_date_utc);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+};
 
 function matchesDeviation(a: HandAnalysis | undefined, filter: string): boolean {
   if (!filter) return true;
@@ -35,7 +75,10 @@ export function HandsPage() {
   const get = (k: FilterKey) => params.get(k) ?? '';
   const filters = Object.fromEntries(FILTER_KEYS.map((k) => [k, get(k)])) as Record<FilterKey, string>;
   if (!DEVIATIONS.includes(filters.deviation)) filters.deviation = '';
-  const includeNoHero = filters.all === '1';
+  const perspective = filters.as;
+  const includeNoHero = filters.all === '1' || !!perspective;
+  const sort: SortKey = SORT_KEYS.includes(params.get('sort') as SortKey) ? (params.get('sort') as SortKey) : 'date';
+  const ascending = params.get('dir') === 'asc';
   const page = Math.max(0, (Number(params.get('page')) || 1) - 1);
   const [unit, setUnit] = useAmountUnit();
   const navigate = useNavigate();
@@ -49,9 +92,27 @@ export function HandsPage() {
   }, [filters.range]);
 
   const allHands = useHands();
-  /** Hands the page is about: the user's own hands, or every hand when "all" is on. */
-  const pool = useMemo(() => (includeNoHero ? allHands : allHands?.filter(hasHero)), [allHands, includeNoHero]);
+  /** Every player name, most hands first (for the point-of-view picker). */
+  const playerNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const h of allHands ?? []) for (const p of dealtPlayers(h.ohh)) counts.set(p.name, (counts.get(p.name) ?? 0) + 1);
+    return [...counts].sort((a, b) => b[1] - a[1]).map(([name]) => name);
+  }, [allHands]);
+  /**
+   * Hands the page is about: the user's own hands, every hand when "all" is on, or one
+   * player's hands seen as that player (position, cards, result and chart check are theirs).
+   */
+  const pool = useMemo(() => {
+    if (perspective) return allHands?.flatMap((h) => asPlayer(h, perspective) ?? []);
+    return includeNoHero ? allHands : allHands?.filter(hasHero);
+  }, [allHands, includeNoHero, perspective]);
   const noHeroCount = (allHands?.length ?? 0) - (allHands?.filter(hasHero).length ?? 0);
+  /** Final pot of each hand in big blinds. */
+  const potBB = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const h of pool ?? []) m.set(h.id, computeLedger(h.ohh).totalPot / (h.ohh.big_blind_amount || 1));
+    return m;
+  }, [pool]);
 
   const loaded = useMemo(() => {
     if (!pool) return undefined;
@@ -68,6 +129,10 @@ export function HandsPage() {
       if (filters.result === 'lost' && !((ext.heroNet ?? 0) < 0)) return false;
       if (filters.starred && !isStarred(ext.tags)) return false;
       if (filters.match && matchIndex?.byHand.get(h.id)?.id !== filters.match) return false;
+      if (filters.from || filters.to) {
+        const day = localDay(h);
+        if (!day || (filters.from && day < filters.from) || (filters.to && day > filters.to)) return false;
+      }
       if (rangeWeights) {
         const [a, b] = ext.heroCards ?? [];
         if (!a || !b || !(rangeWeights[comboIndex(parseCard(a), parseCard(b))]! > 0)) return false;
@@ -99,6 +164,8 @@ export function HandsPage() {
     filters.result,
     filters.starred,
     filters.match,
+    filters.from,
+    filters.to,
     filters.q,
   ]);
 
@@ -108,10 +175,22 @@ export function HandsPage() {
     return m;
   }, [pool, matcher, options]);
 
-  const hands = useMemo(
-    () => (filters.deviation && !matcher ? undefined : loaded?.filter((h) => matchesDeviation(analyses.get(h.id), filters.deviation))),
-    [loaded, analyses, matcher, filters.deviation],
-  );
+  const hands = useMemo(() => {
+    if (filters.deviation && !matcher) return undefined;
+    const list = loaded?.filter((h) => matchesDeviation(analyses.get(h.id), filters.deviation));
+    if (!list || (sort === 'date' && !ascending)) return list;
+    if (sort === 'date') return list.slice().reverse();
+    // Unknown values (no hero result) go last either way; ties keep newest first.
+    const value = (h: Hand) => (sort === 'pot' ? potBB.get(h.id) : h.ext.heroNetBB);
+    return list
+      .map((h, i) => ({ h, i, v: value(h) }))
+      .sort((a, b) =>
+        a.v === undefined || b.v === undefined
+          ? Number(a.v === undefined) - Number(b.v === undefined) || a.i - b.i
+          : (ascending ? a.v - b.v : b.v - a.v) || a.i - b.i,
+      )
+      .map((x) => x.h);
+  }, [loaded, analyses, matcher, filters.deviation, sort, ascending, potBB]);
 
   const sites = useLibraryInfo()?.sites;
   /** Matches that have hands in the pool, for the match filter. */
@@ -154,13 +233,46 @@ export function HandsPage() {
       if (n > 0) p.set('page', String(n + 1));
       else p.delete('page');
     });
-  const anyFilter = FILTER_KEYS.some((k) => k !== 'all' && filters[k]);
+  /** Clicking the sorted column flips its direction; another column starts high-to-low. */
+  const sortBy = (k: SortKey) =>
+    update((p) => {
+      const dir = sort === k && !ascending ? 'asc' : 'desc';
+      if (k === 'date' && dir === 'desc') p.delete('sort');
+      else p.set('sort', k);
+      if (dir === 'asc') p.set('dir', 'asc');
+      else p.delete('dir');
+      p.delete('page');
+    });
+  const anyFilter = FILTER_KEYS.some((k) => !VIEW_KEYS.includes(k) && filters[k]);
+  const sortHeader = (k: SortKey, label: string, className = '') => (
+    <th className={`px-3 py-2 ${className}`} aria-sort={sort === k ? (ascending ? 'ascending' : 'descending') : undefined}>
+      <button type="button" onClick={() => sortBy(k)} className={`uppercase ${sort === k ? 'text-emerald-300' : 'hover:text-slate-200'}`}>
+        {label}
+        {sort === k ? (ascending ? ' ↑' : ' ↓') : ''}
+      </button>
+    </th>
+  );
 
   return (
     <div className="flex flex-col gap-5">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold">Hands</h1>
+          <h1 className="text-2xl font-semibold">
+            Hands
+            {perspective && (
+              <span className="ml-2 text-lg font-normal text-slate-400">
+                as <span className="text-emerald-300">{perspective}</span>
+                <button
+                  type="button"
+                  onClick={() => set('as', '')}
+                  className="ml-1.5 rounded px-1 text-sm text-slate-500 hover:bg-slate-800 hover:text-slate-200"
+                  title="Back to your own hands"
+                >
+                  ✕
+                </button>
+              </span>
+            )}
+          </h1>
           {summary && (
             <p className="text-sm text-slate-400">
               {summary.count.toLocaleString()} hands
@@ -181,25 +293,29 @@ export function HandsPage() {
                   · {noHeroCount.toLocaleString()} hands without a hero (other players' matches) are hidden —{' '}
                   <Link to="/matches" className="text-emerald-400 hover:underline">
                     browse them in Matches
-                  </Link>
+                  </Link>{' '}
+                  or view them as one of the players
                 </>
               )}
             </p>
           )}
         </div>
         <div className="flex items-center gap-4">
-          <label
-            className="flex items-center gap-1.5 text-sm text-slate-400"
-            title="Hands without a hero are records of other players (e.g. PHH files of televised events)"
-          >
-            <input
-              type="checkbox"
-              checked={!includeNoHero}
-              onChange={(e) => set('all', e.target.checked ? '' : '1')}
-              className="accent-emerald-500"
-            />
-            Only my hands
-          </label>
+          <PlayerPicker names={playerNames} value={perspective} onChange={(v) => set('as', v)} />
+          {!perspective && (
+            <label
+              className="flex items-center gap-1.5 text-sm text-slate-400"
+              title="Hands without a hero are records of other players (e.g. PHH files of televised events)"
+            >
+              <input
+                type="checkbox"
+                checked={!includeNoHero}
+                onChange={(e) => set('all', e.target.checked ? '' : '1')}
+                className="accent-emerald-500"
+              />
+              Only my hands
+            </label>
+          )}
           <div className="flex rounded-md bg-slate-800 p-0.5 text-sm">
             {(['bb', 'money'] as const).map((u) => (
               <button
@@ -244,7 +360,7 @@ export function HandsPage() {
         <input
           value={filters.range}
           onChange={(e) => set('range', e.target.value)}
-          placeholder="Hero hand, e.g. TT+, AKs"
+          placeholder={`${perspective ? 'Their' : 'Hero'} hand, e.g. TT+, AKs`}
           className={`w-52 rounded-md border bg-slate-900 px-3 py-1.5 focus:outline-none ${
             filters.range && !rangeWeights ? 'border-red-700' : 'border-slate-700 focus:border-emerald-500'
           }`}
@@ -258,12 +374,17 @@ export function HandsPage() {
           />
           <span className="text-amber-300">★</span> Starred
         </label>
+        <label className="flex items-center gap-1 text-slate-400" title="Local dates; hands without a known date are left out">
+          <input type="date" value={filters.from} onChange={(e) => set('from', e.target.value)} className="input py-1.5" aria-label="From" />
+          –
+          <input type="date" value={filters.to} onChange={(e) => set('to', e.target.value)} className="input py-1.5" aria-label="To" />
+        </label>
         {anyFilter && (
           <button
             type="button"
             onClick={() =>
               update((p) => {
-                for (const k of FILTER_KEYS) if (k !== 'all') p.delete(k);
+                for (const k of FILTER_KEYS) if (!VIEW_KEYS.includes(k)) p.delete(k);
                 p.delete('page');
               })
             }
@@ -298,7 +419,7 @@ export function HandsPage() {
             <thead className="bg-slate-900 text-left text-xs uppercase tracking-wide text-slate-400">
               <tr>
                 <th className="w-6 py-2 pl-3" aria-label="Starred" />
-                <th className="px-3 py-2">Date</th>
+                {sortHeader('date', 'Date')}
                 <th className="px-3 py-2">Site</th>
                 <th className="px-3 py-2">Game</th>
                 <th className="px-3 py-2">Match</th>
@@ -306,9 +427,9 @@ export function HandsPage() {
                 <th className="px-3 py-2">Hand</th>
                 <th className="px-3 py-2">Board</th>
                 <th className="px-3 py-2">Scenario</th>
-                <th className="px-3 py-2">Pot</th>
+                {sortHeader('pot', 'Pot', 'text-right')}
                 <th className="px-3 py-2" title="Hero's preflop play vs the chart library">Chart</th>
-                <th className="px-3 py-2 text-right">Net</th>
+                {sortHeader('net', 'Net', 'text-right')}
               </tr>
             </thead>
             <tbody>
@@ -324,7 +445,7 @@ export function HandsPage() {
                       <StarButton handId={h.id} tags={h.ext.tags} />
                     </td>
                     <td className="whitespace-nowrap px-3 py-1.5 text-slate-400">
-                      {new Date(h.ohh.start_date_utc).toLocaleString()}
+                      {handDateLabel(h)}
                     </td>
                     <td className="px-3 py-1.5">{h.ohh.site_name}</td>
                     <td className="whitespace-nowrap px-3 py-1.5 text-slate-300">{gameLabel(h)}</td>
@@ -349,7 +470,13 @@ export function HandsPage() {
                       <CardList cards={h.ohh.rounds.flatMap((r) => (r.street === 'Showdown' ? [] : (r.cards ?? [])))} />
                     </td>
                     <td className="px-3 py-1.5 text-slate-300">{h.ext.preflopScenario ?? '—'}</td>
-                    <td className="px-3 py-1.5 text-slate-300">{h.ext.potType}</td>
+                    <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-slate-300" title={h.ext.potType}>
+                      {formatAmount((potBB.get(h.id) ?? 0) * (h.ohh.big_blind_amount || 1), unit, h.ohh.big_blind_amount, {
+                        currency: h.ohh.currency,
+                        tournament: h.ohh.tournament,
+                      })}
+                      <span className="ml-1.5 text-xs text-slate-500">{h.ext.potType}</span>
+                    </td>
                     <td className="px-3 py-1.5">
                       <DeviationCell a={analyses.get(h.id)} />
                     </td>
@@ -406,6 +533,38 @@ function DeviationCell({ a }: { a?: HandAnalysis }) {
   const title = a.decisions.map(decisionTitle).join('\n');
   if (!a.worst) return <span className="text-xs text-slate-500" title={title}>no chart</span>;
   return <SeverityBadge severity={a.worst} title={title} />;
+}
+
+/** Text field with name suggestions; only a known name (or empty) changes the point of view. */
+function PlayerPicker({ names, value, onChange }: { names: string[]; value: string; onChange: (name: string) => void }) {
+  const [draft, setDraft] = useState(value);
+  const [synced, setSynced] = useState(value);
+  if (value !== synced) {
+    setSynced(value);
+    setDraft(value);
+  }
+  const known = useMemo(() => new Set(names), [names]);
+  return (
+    <label className="flex items-center gap-1.5 text-sm text-slate-400" title="See the hands from one player's point of view">
+      View as
+      <input
+        list="hands-player-names"
+        value={draft}
+        onChange={(e) => {
+          const v = e.target.value;
+          setDraft(v);
+          if (!v || known.has(v)) onChange(v);
+        }}
+        placeholder="me (Hero)"
+        className={`input w-44 py-1 ${draft && !known.has(draft) ? 'border-amber-700' : ''}`}
+      />
+      <datalist id="hands-player-names">
+        {names.slice(0, 500).map((n) => (
+          <option key={n} value={n} />
+        ))}
+      </datalist>
+    </label>
+  );
 }
 
 function Select({

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type Hand,
   aggressionFactor,
+  asPlayer,
   bb100,
   buildStatsReport,
   handFacts,
@@ -90,5 +91,18 @@ describe('buildStatsReport', () => {
     const v1 = report.players.find((p) => p.key === 'PokerStars:Villain1')!;
     expect(v1.summary.hands).toBe(3);
     expect(report.players.some((p) => p.key === 'GGPoker:9e1c5d77')).toBe(true);
+  });
+});
+
+describe('asPlayer', () => {
+  it('makes another player the hero, with cards known from the showdown', () => {
+    const p6 = asPlayer(handA, 'Player6')!;
+    const facts = by(handA, 'Player6');
+    expect(p6.ext).toMatchObject({ heroPosition: 'BB', heroCards: ['Qs', 'Qd'], heroNetBB: facts.netBB, preflopScenario: 'vs-RFI' });
+    expect(heroFacts(p6).stats).toEqual(facts.stats);
+    expect(asPlayer(handA, 'Hero')).toBe(handA);
+    expect(asPlayer(handA, 'Nobody')).toBeUndefined();
+    // Cards never shown stay unknown instead of leaking the real hero's cards.
+    expect(asPlayer(handB, 'Player6')!.ext.heroCards).toBeUndefined();
   });
 });

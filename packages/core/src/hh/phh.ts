@@ -143,8 +143,8 @@ const toInt = (x: unknown): number | undefined => {
   return isNum(n) && Number.isInteger(n) ? n : undefined;
 };
 
-/** Builds `start_date_utc` from year/month/day/time (+ time_zone[_abbreviation]). */
-function startDate(rec: PhhRecord, fallback: string, warnings: string[]): string {
+/** Builds `start_date_utc` from year/month/day/time (+ time_zone[_abbreviation]); undefined without a date. */
+function startDate(rec: PhhRecord, warnings: string[]): string | undefined {
   let year = toInt(rec.year);
   let month = toInt(rec.month);
   let day = toInt(rec.day);
@@ -158,7 +158,7 @@ function startDate(rec: PhhRecord, fallback: string, warnings: string[]): string
     const tm = /(\d{2}):(\d{2})(?::(\d{2}))?/.exec(t);
     if (tm) [h, mi, s] = [Number(tm[1]), Number(tm[2]), Number(tm[3] ?? 0)];
   }
-  if (year === undefined) return fallback;
+  if (year === undefined) return undefined;
   const local = Date.UTC(year, (month ?? 1) - 1, day ?? 1, h, mi, s);
   let utc = local;
   const tz = rec.time_zone;
@@ -309,6 +309,8 @@ export function convertPhhHand(rec: PhhRecord, opts: PhhConvertOptions = {}): Ha
   const tournament =
     level !== undefined || /tournament|event\s*#|wsop|wpt|ept\b|\bmtt\b/i.test(event ?? '');
 
+  const date = startDate(rec, warnings);
+
   const ohh: OhhHand = {
     spec_version: OHH_SPEC_VERSION,
     site_name: venue ?? 'PHH',
@@ -316,7 +318,8 @@ export function convertPhhHand(rec: PhhRecord, opts: PhhConvertOptions = {}): Ha
     // Hand numbers repeat across files (e.g. Pluribus sessions), so a content hash keeps ids unique
     // while re-importing the same hand still de-duplicates.
     game_number: `${handNo !== undefined ? `${handNo}-` : ''}${hashText(JSON.stringify(rec))}`,
-    start_date_utc: startDate(rec, importedAt, warnings),
+    // Without a date the import time keeps the hand in order; `ext.dateUnknown` says it is not real.
+    start_date_utc: date ?? importedAt,
     game_type: 'Holdem',
     bet_limit: { bet_type: betType },
     table_size: Math.max(seatCount ?? n, ...seats),
@@ -565,6 +568,7 @@ export function convertPhhHand(rec: PhhRecord, opts: PhhConvertOptions = {}): Ha
     sourceFormat: 'phh',
     importedAt,
     tags: [],
+    ...(date === undefined ? { dateUnknown: true } : {}),
     ...(opts.keepRawText !== false && rawText ? { rawText } : {}),
     ...(warnings.length ? { warnings } : {}),
   });

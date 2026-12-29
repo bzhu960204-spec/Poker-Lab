@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   type Hand,
@@ -9,8 +10,11 @@ import {
   type RestoreMode,
   isLibraryBackup,
 } from '@nutsight/core';
-import { createSnapshot, listSnapshots } from './snapshots';
+import { createSnapshot, listSnapshots, safetySnapshot } from './snapshots';
 import { type LibraryStore, StoreError } from './store';
+
+/** Deleting at least this many hands at once (or a whole match / the library) takes a safety snapshot first. */
+const SAFETY_SNAPSHOT_HANDS = 20;
 
 export interface ApiOptions {
   store: LibraryStore;
@@ -40,6 +44,8 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
   const json = body === undefined ? '' : JSON.stringify(body);
+  // Errors must not carry the data version, or a failed read could be taken as up to date.
+  if (status >= 400) res.removeHeader('ETag');
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
   res.end(json);
 }
@@ -111,6 +117,7 @@ export function createApiHandler({ store, backupsDir }: ApiOptions) {
     if (resource === 'hands') {
       if (!id && method === 'GET') return send(res, 200, store.listHands());
       if (!id && method === 'DELETE') {
+        safetySnapshot(store, backupsDir);
         store.clearHands();
         return send(res, 200, { ok: true });
       }
@@ -128,6 +135,7 @@ export function createApiHandler({ store, backupsDir }: ApiOptions) {
       }
       if (id === 'delete' && method === 'POST') {
         const { ids } = await readIds(req, 'ids');
+        if (ids.length >= SAFETY_SNAPSHOT_HANDS) safetySnapshot(store, backupsDir);
         return send(res, 200, { deleted: store.deleteHands(ids) });
       }
       if (id && !sub && method === 'GET') {
@@ -157,7 +165,11 @@ export function createApiHandler({ store, backupsDir }: ApiOptions) {
       }
       if (id && !sub && method === 'PATCH')
         return send(res, 200, store.updateMatch(id, stringFields(await readJson(req), ['name', 'notes', 'payouts'])));
-      if (id && !sub && method === 'DELETE') return send(res, 200, { deletedHands: store.deleteMatch(id) });
+      if (id && !sub && method === 'DELETE') {
+        if (!store.getMatch(id)) throw new HttpError(404, `Match ${id} not found`);
+        safetySnapshot(store, backupsDir);
+        return send(res, 200, { deletedHands: store.deleteMatch(id) });
+      }
       if (id && sub === 'hands' && method === 'POST') {
         const { ids } = await readIds(req, 'handIds');
         return send(res, 200, { moved: store.moveHands(ids, id) });
@@ -212,17 +224,61 @@ export function createApiHandler({ store, backupsDir }: ApiOptions) {
     throw new HttpError(404, `No route for ${method} ${url.pathname}`);
   }
 
+  // Data version for conditional GETs: changes on every write and on every server start.
+  const boot = randomUUID().slice(0, 8);
+  let revision = 0;
+  const etag = () => `"${boot}-${revision}"`;
+
   return async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (url.pathname !== '/api' && !url.pathname.startsWith('/api/')) return false;
+    const method = req.method ?? 'GET';
+    const reading = method === 'GET' || method === 'HEAD';
     try {
+      checkLocalRequest(req, method);
+      if (reading) {
+        const tag = etag();
+        if (req.headers['if-none-match'] === tag) {
+          res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-store' }).end();
+          return true;
+        }
+        res.setHeader('ETag', tag);
+      }
       await route(req, res, url);
     } catch (e) {
       const status = e instanceof HttpError || e instanceof StoreError ? e.status : 500;
       if (status === 500) console.error(e);
       if (!res.headersSent) send(res, status, { error: (e as Error).message });
       else res.end();
+    } finally {
+      // Store writes are transactional, so a failed request changed nothing.
+      if (!reading && res.statusCode < 400) revision++;
     }
     return true;
   };
+}
+
+const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+const hostnameOf = (url: string) => {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * The API listens on loopback only, but any web page open in the browser can still send it
+ * requests. Rejects requests addressed to another host name (DNS rebinding), requests from
+ * other origins, and bodies that are not JSON (which other origins could send without a
+ * CORS preflight).
+ */
+function checkLocalRequest(req: IncomingMessage, method: string) {
+  if (!LOCAL_HOSTNAMES.has(hostnameOf(`http://${req.headers.host ?? ''}`)))
+    throw new HttpError(421, 'The Nutsight API only answers requests addressed to localhost');
+  const origin = req.headers.origin;
+  if (origin !== undefined && !LOCAL_HOSTNAMES.has(hostnameOf(origin)))
+    throw new HttpError(403, `Requests from ${origin} are not allowed`);
+  if ((method === 'POST' || method === 'PUT' || method === 'PATCH') && !/^application\/json\b/i.test(req.headers['content-type'] ?? ''))
+    throw new HttpError(415, 'Content-Type must be application/json');
 }

@@ -6,7 +6,7 @@ import { CardList } from '../components/PlayingCard';
 import { formatAmount, useAmountUnit } from '../lib/amount';
 import { DecisionCard, SeverityBadge } from '../components/Deviation';
 import { decisionTitle, useDeviationAnalysis } from '../lib/analysis';
-import { gameLabel } from '../lib/handLabels';
+import { gameLabel, handDateLabel } from '../lib/handLabels';
 import { matchHref } from '../lib/match';
 import { deleteHands, updateHand, useHand, useMatches } from '../lib/queries';
 import { useAction } from '../lib/useAction';
@@ -107,7 +107,7 @@ export function HandDetailPage() {
           </h1>
           <p className="text-sm text-slate-400">
             {gameLabel(hand)}
-            {ohh.table_name && ` · ${ohh.table_name}`} · {new Date(ohh.start_date_utc).toLocaleString()}
+            {ohh.table_name && ` · ${ohh.table_name}`} · {handDateLabel(hand)}
             {match && (
               <>
                 {' '}

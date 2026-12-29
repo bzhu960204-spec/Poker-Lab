@@ -1,4 +1,7 @@
-import type { Hand } from '@nutsight/core';
+import { type Hand, isDateUnknown } from '@nutsight/core';
+
+/** Date and time of a hand, or "date unknown" when the source had none. */
+export const handDateLabel = (h: Hand) => (isDateUnknown(h) ? 'date unknown' : new Date(h.ohh.start_date_utc).toLocaleString());
 
 export function gameLabel(h: Hand): string {
   const { ohh } = h;

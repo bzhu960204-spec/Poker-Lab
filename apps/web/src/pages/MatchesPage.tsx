@@ -23,6 +23,10 @@ import { useStoredState } from '../lib/storage';
 import { useAction } from '../lib/useAction';
 
 const dateLabel = (iso: string) => new Date(iso).toLocaleDateString();
+const matchDates = (m: Match) =>
+  m.dateUnknown
+    ? 'date unknown'
+    : dateLabel(m.start) + (m.end.slice(0, 10) !== m.start.slice(0, 10) ? ` – ${dateLabel(m.end)}` : '');
 const kindLabel = (m: Match) => (m.tournament ? 'Tournament' : 'Cash / session');
 
 export function MatchesPage() {
@@ -103,7 +107,7 @@ export function MatchesPage() {
                   </td>
                   <td className="px-3 py-1.5 text-slate-300">{kindLabel(m)}</td>
                   <td className="px-3 py-1.5 text-slate-300">{m.site}</td>
-                  <td className="whitespace-nowrap px-3 py-1.5 text-slate-400">{dateLabel(m.start)}</td>
+                  <td className="whitespace-nowrap px-3 py-1.5 text-slate-400">{m.dateUnknown ? '—' : dateLabel(m.start)}</td>
                   <td className="px-3 py-1.5 text-right tabular-nums">{m.hands.length.toLocaleString()}</td>
                   <td className="px-3 py-1.5 text-right tabular-nums">{m.players.length}</td>
                   <td className="px-3 py-1.5 text-right tabular-nums">{m.hands.filter(isKeyHand).length}</td>
@@ -180,8 +184,7 @@ function MatchDetail({ id }: { id: string }) {
           </p>
           <EditableName key={match.id} value={match.name} onSave={(name) => updateMatch(match.id, { name })} />
           <p className="text-sm text-slate-400">
-            {kindLabel(match)} · {match.site} · {dateLabel(match.start)}
-            {match.end.slice(0, 10) !== match.start.slice(0, 10) && ` – ${dateLabel(match.end)}`} ·{' '}
+            {kindLabel(match)} · {match.site} · {matchDates(match)} ·{' '}
             {match.hands.length.toLocaleString()} hands · {match.players.length} players
           </p>
         </div>
@@ -192,6 +195,30 @@ function MatchDetail({ id }: { id: string }) {
       </header>
 
       <ManageMatch key={`manage-${match.id}`} match={match} others={index.matches} />
+
+      <section className="flex flex-wrap items-center gap-1.5 text-sm">
+        <span className="mr-1 text-slate-400" title="Stats and hands of one player in this match, from their point of view">
+          Study a player:
+        </span>
+        {match.players.map((name) => (
+          <span key={name} className="flex overflow-hidden rounded-md bg-slate-800">
+            <Link
+              to={`/stats?${new URLSearchParams({ match: match.id, player: name })}`}
+              className="px-2 py-0.5 text-slate-200 hover:bg-slate-700"
+              title={`${name}'s stats in this match`}
+            >
+              {name}
+            </Link>
+            <Link
+              to={`/hands?${new URLSearchParams({ as: name, all: '1', match: match.id })}`}
+              className="border-l border-slate-700 px-1.5 py-0.5 text-slate-400 hover:bg-slate-700 hover:text-slate-200"
+              title={`${name}'s hands in this match`}
+            >
+              hands
+            </Link>
+          </span>
+        ))}
+      </section>
 
       <section className="rounded-lg bg-slate-900 p-3">
         <h2 className="mb-2 text-sm font-medium text-slate-300">Chip stacks</h2>
@@ -328,7 +355,11 @@ function ManageMatch({ match, others }: { match: Match; others: readonly Match[]
     });
   const remove = () =>
     run(async () => {
-      if (!confirm(`Delete "${match.name}" and its ${match.hands.length} hands from the library? This cannot be undone (except from a backup).`))
+      if (
+        !confirm(
+          `Delete "${match.name}" and its ${match.hands.length} hands from the library? A snapshot of the database is saved first (Import → Database).`,
+        )
+      )
         return;
       await deleteMatch(match.id);
       navigate('/matches', { replace: true });

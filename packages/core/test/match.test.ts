@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { type Hand, applySeats, buildMatches, computePositions, handNumberOf, importHandHistoryText, importPhhText, planMatches } from '../src';
+import { type Hand, applySeats, buildMatches, computePositions, handNumberOf, importHandHistoryText, importPhhText, isDateUnknown, planMatches } from '../src';
 
 // Three hands of one event, all on the same date (PHH files often have no time of day).
 // Seats are not given, so the importer numbers them by position and they rotate every hand.
@@ -131,6 +131,20 @@ describe('matches', () => {
     expect(handNumberOf({ game_number: '114aabda7eb802be' })).toBeUndefined();
     expect(handNumberOf({ game_number: '12-0852bb2feb92e3b7' })).toBe(12);
     expect(handNumberOf({ game_number: '2345678901' })).toBe(2345678901);
+  });
+
+  it('marks hands and matches without a real date', () => {
+    const { event, hands } = load();
+    const other = hands.find((h) => !event.includes(h))!;
+    expect(other.ext.dateUnknown).toBe(true);
+    expect(isDateUnknown(event[0]!)).toBe(false);
+    // Hands stored before the flag existed carry the exact import time.
+    const legacyExt = { ...other.ext };
+    delete legacyExt.dateUnknown;
+    expect(isDateUnknown({ ...other, ext: legacyExt })).toBe(true);
+    const matches = buildMatches(hands);
+    expect(matches.find((m) => m.tournament)!.dateUnknown).toBe(false);
+    expect(matches.find((m) => !m.tournament)!.dateUnknown).toBe(true);
   });
 });
 

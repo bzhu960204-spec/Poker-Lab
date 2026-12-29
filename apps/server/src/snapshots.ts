@@ -4,7 +4,10 @@ import type { SnapshotInfo } from '@nutsight/core';
 import type { LibraryStore } from './store';
 
 /** Snapshot files are full SQLite copies named "<kind>-<UTC timestamp>.db". */
-const SNAPSHOT_RE = /^(auto|manual)-\d{8}T\d{6}Z(?:-\d+)?\.db$/;
+const SNAPSHOT_RE = /^(auto|manual|safety)-\d{8}T\d{6}Z(?:-\d+)?\.db$/;
+
+/** auto: daily; manual: on request (never pruned); safety: taken before deleting data. */
+export type SnapshotKind = 'auto' | 'manual' | 'safety';
 
 const stamp = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 
@@ -19,7 +22,7 @@ export function listSnapshots(dir: string): SnapshotInfo[] {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.name.localeCompare(a.name));
 }
 
-export function createSnapshot(store: LibraryStore, dir: string, kind: 'auto' | 'manual', now = new Date()): SnapshotInfo {
+export function createSnapshot(store: LibraryStore, dir: string, kind: SnapshotKind, now = new Date()): SnapshotInfo {
   let name = `${kind}-${stamp(now)}.db`;
   for (let i = 2; existsSync(join(dir, name)); i++) name = `${kind}-${stamp(now)}-${i}.db`;
   const file = join(dir, name);
@@ -42,7 +45,30 @@ export function autoSnapshot(
   const newest = listSnapshots(dir)[0];
   const created =
     !newest || now.getTime() - Date.parse(newest.createdAt) >= maxAgeMs ? createSnapshot(store, dir, 'auto', now) : undefined;
-  for (const old of listSnapshots(dir).filter((s) => s.name.startsWith('auto-')).slice(keep))
+  prune(dir, 'auto', keep);
+  return created;
+}
+
+function prune(dir: string, kind: SnapshotKind, keep: number) {
+  for (const old of listSnapshots(dir).filter((s) => s.name.startsWith(`${kind}-`)).slice(keep))
     rmSync(join(dir, old.name), { force: true });
+}
+
+/**
+ * Before an operation deletes data: takes a snapshot unless one was taken in the last
+ * `minGapMs` (so a burst of deletions is covered by the copy from before the first one).
+ * Keeps the newest `keep` safety snapshots.
+ */
+export function safetySnapshot(
+  store: LibraryStore,
+  dir: string,
+  opts: { minGapMs?: number; keep?: number; now?: Date } = {},
+): SnapshotInfo | undefined {
+  const { minGapMs = 10 * 60_000, keep = 20, now = new Date() } = opts;
+  if (!store.counts().hands) return undefined;
+  const newest = listSnapshots(dir)[0];
+  if (newest && now.getTime() - Date.parse(newest.createdAt) < minGapMs) return undefined;
+  const created = createSnapshot(store, dir, 'safety', now);
+  prune(dir, 'safety', keep);
   return created;
 }

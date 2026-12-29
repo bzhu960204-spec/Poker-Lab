@@ -147,6 +147,8 @@ export interface HandExt {
   notes?: string;
   /** Stored match the hand belongs to (see `MatchRecord`). */
   matchId?: string;
+  /** The source has no date: `start_date_utc` is the import time (keeps the order) and is not shown. */
+  dateUnknown?: boolean;
   /** All boards when the pot was run more than once (each a full 5-card board). */
   boards?: string[][];
   runItTwice?: boolean;
@@ -174,3 +176,10 @@ export interface Hand {
 
 export const handId = (ohh: Pick<OhhHand, 'site_name' | 'game_number'>): string =>
   `${ohh.site_name}:${ohh.game_number}`;
+
+/**
+ * Whether the hand's date is a stand-in (PHH without a date). Hands imported before the flag
+ * existed are recognized by carrying the exact import time (real PHH dates have no milliseconds).
+ */
+export const isDateUnknown = (h: Pick<Hand, 'ohh' | 'ext'>): boolean =>
+  !!h.ext.dateUnknown || (h.ext.sourceFormat === 'phh' && h.ohh.start_date_utc === h.ext.importedAt);

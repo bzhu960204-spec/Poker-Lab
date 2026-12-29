@@ -1,5 +1,5 @@
 import { computeLedger, dealtPlayers, money } from '../hh/derive';
-import type { Hand, OhhHand } from '../hh/types';
+import { type Hand, type OhhHand, isDateUnknown } from '../hh/types';
 
 /**
  * A "match" groups hands that belong together — one tournament, one televised table / day,
@@ -61,6 +61,8 @@ export interface Match {
   tournament: boolean;
   start: string;
   end: string;
+  /** No hand has a real date (`start`/`end` are import times). */
+  dateUnknown: boolean;
   hands: MatchHand[];
   /** Every player, in order of first appearance. */
   players: string[];
@@ -319,6 +321,7 @@ function buildMatch(id: string, name: string, hands: Hand[]): Match {
     tournament,
     start: hands[0]!.ohh.start_date_utc,
     end: hands[hands.length - 1]!.ohh.start_date_utc,
+    dateUnknown: hands.every(isDateUnknown),
     hands: matchHands,
     players,
     stacks,

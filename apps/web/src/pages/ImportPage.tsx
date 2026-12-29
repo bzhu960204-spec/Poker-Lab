@@ -61,7 +61,7 @@ export function ImportPage() {
   };
 
   const clearAll = async () => {
-    if (!confirm(`Delete all ${handCount} hands from the database? Range charts are kept. Download a backup first if unsure.`)) return;
+    if (!confirm(`Delete all ${handCount} hands from the database? Range charts are kept. A snapshot of the database is saved first (see Database below).`)) return;
     await api.clearHands();
     invalidate('hands', 'batches');
     setLastBatch(undefined);
@@ -297,7 +297,9 @@ function DatabaseSection() {
           <dd>
             <span className="break-all font-mono text-xs">{info.backupsDir}</span>
             <span className="block text-xs text-slate-500">
-              Taken automatically at startup (at most daily, last 10 kept) and before a restore that replaces data.
+              Taken automatically every day while the app runs (last 10 kept), before a restore that replaces data, and
+              before deleting a match, 20 or more hands, or all hands (last 20 kept). Restore one by stopping the app and
+              copying it over the database file.
               {info.snapshots[0] && ` Latest: ${new Date(info.snapshots[0].createdAt).toLocaleString()} (${fmtBytes(info.snapshots[0].size)}).`}
             </span>
           </dd>

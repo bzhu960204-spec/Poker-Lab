@@ -211,11 +211,25 @@ interface ChartContext {
 - 比赛：`GET /matches`、`POST /matches { name, handIds }`（用这些手牌新建比赛，即拆分）、`GET|PATCH|DELETE /matches/:id`（PATCH 可改 `name`、`notes`、`payouts`；DELETE 连同手牌一起删除）、`POST /matches/:id/hands { handIds }`（移入）、`POST /matches/:id/merge { into }`。
 - 其他：`GET /info`、`GET /import-batches`、`GET|PUT /charts`、`DELETE /charts/:id`、`GET /backup`、`POST /restore?mode=merge|replace`、`POST /snapshots`。
 
-**前端数据层**：`useApi(key, fetcher, tags)` 是一个小型查询缓存。写入后按标签（`hands` / `charts` / `batches` / `matches`）失效并重新获取；比赛记录在 `hands` 失效时也会重新获取。窗口重新获得焦点时也会刷新，以便看到其他标签页的修改。服务暂时连不上时，页面会显示提示并自动重试。
+**请求检查**（防止浏览器里打开的其他网页调用本地 API）：
+
+- `Host` 必须是 `localhost` / `127.0.0.1` / `[::1]`，否则返回 421，以防 DNS rebinding。
+- 带 `Origin` 的请求，其来源必须是这几个本机名，否则返回 403。
+- POST / PUT / PATCH 必须是 `Content-Type: application/json`，否则返回 415。这样跨站请求一定会触发 CORS 预检，而服务不响应预检。
+
+**条件请求**：
+
+- 所有 GET 都带 `ETag`，值为"服务启动 id + 写入次数"。成功的写入会让它变化；失败的写入不变，因为存储写入都在事务里。
+- 前端 `api.ts` 为每个 GET 路径记住上一次的 ETag 和数据，下次带上 `If-None-Match`。服务返回 304 时直接沿用原来的对象，所以窗口获得焦点时的刷新几乎不产生流量，依赖这些数据的 memo 也不会重新计算。
+
+**前端数据层**：`useApi(key, fetcher, tags)` 是一个小型查询缓存。写入后按标签（`hands` / `charts` / `batches` / `matches`）失效并重新获取；比赛记录在 `hands` 失效时也会重新获取。窗口重新获得焦点时也会刷新（借助条件请求，没有变化时只返回 304），以便看到其他标签页的修改。服务暂时连不上时，页面会显示提示并自动重试。
 
 **备份**：
 
-- **快照**：`VACUUM INTO` 生成完整的数据库副本，存到 `~/Nutsight/backups/`。启动时如果距上次快照超过 24 小时，就自动生成一份，最多保留 10 份；“replace” 恢复前也会先做一份；也可以手动生成。
+- **快照**：`VACUUM INTO` 生成完整的数据库副本，存到 `~/Nutsight/backups/`，分三类：
+  - `auto-`：服务运行期间每小时检查一次，距上次快照超过 24 小时就生成一份，保留 10 份。
+  - `manual-`：手动生成，或在 "replace" 恢复、表结构升级之前生成，不会自动删除。
+  - `safety-`：在删除比赛、一次删除 ≥ 20 手、删除全部手牌之前生成；10 分钟内已有快照则跳过；保留 20 份。
 - **JSON 备份**：`kind: "nutsight-backup"`，包含全部手牌（含原始文本和所属比赛）、比赛、范围图和导入日志，可以下载，也可以恢复：
   - merge：缺少的手牌、比赛和日志会补上（已有手牌保留原来的比赛）；范围图只在缺少或更新时写入。
   - replace：先清空，再导入。
@@ -306,6 +320,9 @@ interface ChartContext {
 - 默认只显示"我的手牌"（有 Hero 的手牌）；没有 Hero 的手牌（如 PHH 公开比赛记录）去 Matches 浏览，取消勾选 "Only my hands" 也可以在这里显示。盈亏汇总和 BB/100 只按有 Hero 的手牌计算。
 - 筛选条件：搜索（玩家名、手牌号、桌名、比赛名、备注）、日期、站点、cash/mtt、比赛、位置、起手牌（可以在 13×13 网格上点选）、场景、盈亏区间、收藏、标签、"有偏离"。筛选条件和页码都保存在 URL 中（`/hands?q=Ivey&starred=1&page=2`），从手牌详情返回时保持不变，也可以直接分享链接。
 - 手牌详情页：收藏、备注（可被搜索）、所属比赛链接、删除该手。
+- **玩家视角**（`/hands?as=<玩家名>`，页头的 "View as" 输入框）：用 core 的 `asPlayer(hand, name)` 把该玩家当作 Hero 重新推导位置、底牌（发牌或摊牌时亮出的）、盈亏、翻前场景和图表偏离。只列出该玩家参与的手牌；可以从 Stats 页、比赛页的玩家链接跳转过来。
+- **底池与排序**：Pot 列显示最终底池（BB 或金额），底池类型作为小字附在后面；日期、底池、盈亏三列可以点击表头排序（`sort=pot&dir=asc`，同样保存在 URL 中）。缺少数值的手牌（例如没有 Hero 的手牌的盈亏）总是排在最后。
+- **日期**：PHH 文件没有日期时，`start_date_utc` 用导入时间代替（保持顺序），并记 `ext.dateUnknown`；列表、详情、回放器和比赛页显示为 "date unknown"。旧数据按"日期恰好等于导入时间"来识别（`isDateUnknown`）。日期范围筛选按本地日期，日期未知的手牌不参与。
 - 汇总：盈利曲线（含 all-in EV 调整线；all-in EV 依赖 §6.4 的权益计算）。
 
 ### 6.3 回放器（Replayer）
@@ -411,7 +428,8 @@ interface ChartContext {
 ### 6.7 HUD 统计（Stats）
 
 - 统计对象：Hero 自己（重点），以及数据里出现过的对手。GG 的对手是哈希名，同桌期间仍然可以区分。
-- 统计口径见 §8；支持按日期、站点、游戏类型、位置筛选。
+- 统计口径见 §8；支持按日期、站点、游戏类型、比赛筛选，筛选条件保存在 URL 中。
+- **玩家视角**：页头可以选择任意玩家（默认是 Hero）。Worker 对筛选后的手牌调用 `asPlayer`，所以 Hero 区块、结果曲线、按位置统计和图表偏离都按该玩家计算。没有 Hero 的牌库（如 PHH 公开牌局）也会显示玩家表，点击某行即切换到该玩家的视角。玩家按名字跨站点合并。
 - 报表：按位置统计（VPIP/PFR/盈亏，单位 bb/100）、各场景的频率，以及和参考范围的总体偏离率。
 
 ### 6.8 打法对比与偏离检测（Analysis）

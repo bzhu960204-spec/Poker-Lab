@@ -183,7 +183,9 @@ export function deriveExt(ohh: OhhHand): Partial<HandExt> {
 
   const heroDealt = ohh.rounds
     .flatMap((r) => r.actions)
-    .find((a) => a.action === 'Dealt Cards' && a.player_id === heroId && a.cards?.length === 2);
+    .find(
+      (a) => (a.action === 'Dealt Cards' || a.action === 'Shows Cards') && a.player_id === heroId && a.cards?.length === 2,
+    );
   const others = dealt.filter((p) => p.id !== heroId).map((p) => p.starting_stack);
 
   const heroFoldedPreflop = ohh.rounds
@@ -214,4 +216,30 @@ export function buildHand(ohh: OhhHand, ext: BaseExt): Hand {
     ohh,
     ext: { ...ext, ...deriveExt(ohh) },
   };
+}
+
+const HERO_FIELDS = [
+  'heroPosition',
+  'heroCards',
+  'heroNet',
+  'heroNetBB',
+  'effectiveStackBB',
+  'preflopScenario',
+  'sawFlop',
+  'wentToShowdown',
+] as const satisfies readonly (keyof HandExt)[];
+
+/**
+ * The hand from another player's point of view: that player becomes the hero, so everything
+ * computed for the hero (stats, preflop analysis, all-in EV) describes them. Undefined when
+ * the player was not dealt in. Their cards are known from the deal or from a showdown.
+ */
+export function asPlayer(hand: Hand, name: string): Hand | undefined {
+  const player = dealtPlayers(hand.ohh).find((p) => p.name === name);
+  if (!player) return undefined;
+  if (player.id === hand.ohh.hero_player_id) return hand;
+  const ohh = { ...hand.ohh, hero_player_id: player.id };
+  const ext: HandExt = { ...hand.ext };
+  for (const k of HERO_FIELDS) delete ext[k];
+  return { ...hand, ohh, ext: { ...ext, ...deriveExt(ohh) } };
 }

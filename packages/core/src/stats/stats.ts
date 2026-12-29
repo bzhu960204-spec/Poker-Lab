@@ -226,10 +226,12 @@ const evCache = new Map<string, number | null>();
  * Returns undefined when not applicable (the actual result is then used).
  */
 export function heroAllInEvNet(hand: Hand): number | undefined {
-  const cached = evCache.get(hand.id);
+  // Keyed by hero too: the same hand can be studied from different players' perspectives.
+  const key = `${hand.id}|${hand.ohh.hero_player_id ?? ''}`;
+  const cached = evCache.get(key);
   if (cached !== undefined) return cached ?? undefined;
   const value = computeAllInEv(hand);
-  evCache.set(hand.id, value ?? null);
+  evCache.set(key, value ?? null);
   return value;
 }
 

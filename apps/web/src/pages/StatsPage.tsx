@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import {
   type DeviationCounts,
   type DeviationSummary,
@@ -18,10 +18,10 @@ import {
 } from '@nutsight/core';
 import { SEVERITY_STYLE, useInaccuracyThreshold } from '../lib/analysis';
 import { useDataRevision } from '../lib/data';
-import { useLibraryInfo } from '../lib/queries';
+import { useLibraryInfo, useMatchRecords } from '../lib/queries';
 import type { StatsFilters, StatsWorkerRequest, StatsWorkerResponse } from '../workers/stats.worker';
 
-const EMPTY: StatsFilters = { site: '', game: '', from: '', to: '' };
+const FILTER_KEYS = ['site', 'game', 'from', 'to', 'match', 'player'] as const satisfies readonly (keyof StatsFilters)[];
 
 const pct = (r: Ratio) => {
   const v = ratio(r);
@@ -29,10 +29,23 @@ const pct = (r: Ratio) => {
 };
 const signed = (x: number, d = 1) => `${x > 0 ? '+' : ''}${x.toFixed(d)}`;
 
+/** Link to the Hands page listing a player's hands from their point of view. */
+const playerHandsHref = (name: string, match?: string) =>
+  `/hands?${new URLSearchParams({ as: name, all: '1', ...(match ? { match } : {}) })}`;
+
 export function StatsPage() {
-  const [filters, setFilters] = useState<StatsFilters>(EMPTY);
+  const [params, setParams] = useSearchParams();
+  const filtersKey = FILTER_KEYS.map((k) => params.get(k) ?? '').join('\u0000');
+  // Rebuilt only when a filter value changes, so the worker is not asked again for nothing.
+  const filters = useMemo(() => {
+    const values = filtersKey.split('\u0000');
+    const f = Object.fromEntries(FILTER_KEYS.map((k, i) => [k, values[i] ?? ''])) as unknown as StatsFilters;
+    if (f.game !== 'cash' && f.game !== 'tournament') f.game = '';
+    return f;
+  }, [filtersKey]);
   const [report, setReport] = useState<StatsReport>();
   const [deviations, setDeviations] = useState<DeviationSummary>();
+  const [players, setPlayers] = useState<{ name: string; hands: number }[]>([]);
   const [threshold] = useInaccuracyThreshold();
   const [elapsed, setElapsed] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -42,6 +55,7 @@ export function StatsPage() {
 
   // Recompute whenever the hand or chart library changes (here, or in another tab).
   const info = useLibraryInfo();
+  const matches = useMatchRecords();
   const revision = useDataRevision(['hands', 'charts']);
   const version = info ? `${revision}|${info.counts.hands}:${info.counts.importBatches}:${info.counts.charts}` : undefined;
   const sites = info?.sites;
@@ -57,6 +71,7 @@ export function StatsPage() {
         setError(undefined);
         setReport(e.data.report);
         setDeviations(e.data.deviations);
+        setPlayers(e.data.players ?? []);
       }
     };
     worker.current = w;
@@ -73,8 +88,18 @@ export function StatsPage() {
     return () => clearTimeout(t);
   }, [filters, version, threshold]);
 
-  const set = <K extends keyof StatsFilters>(k: K, v: StatsFilters[K]) => setFilters((f) => ({ ...f, [k]: v }));
+  const set = (k: keyof StatsFilters, v: string) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (v) next.set(k, v);
+        else next.delete(k);
+        return next;
+      },
+      { replace: true },
+    );
   const hero = report?.hero;
+  const who = filters.player || 'Hero';
 
   return (
     <div className="flex max-w-7xl flex-col gap-5">
@@ -82,17 +107,40 @@ export function StatsPage() {
         <div>
           <h1 className="text-2xl font-semibold">Stats</h1>
           <p className="text-sm text-slate-400">
-            HUD statistics and results for your hands{busy ? ' · calculating…' : report ? ` · ${elapsed.toFixed(0)} ms` : ''}
+            HUD statistics and results {filters.player ? `of ${filters.player}` : 'for your hands'}
+            {busy ? ' · calculating…' : report ? ` · ${elapsed.toFixed(0)} ms` : ''}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-sm">
+          <select
+            value={filters.player}
+            onChange={(e) => set('player', e.target.value)}
+            className="input max-w-56"
+            title="Whose point of view: your own hands (Hero) or any player in the hands"
+          >
+            <option value="">Player: Hero (me)</option>
+            {filters.player && !players.some((p) => p.name === filters.player) && <option value={filters.player}>{filters.player}</option>}
+            {players.slice(0, 300).map((p) => (
+              <option key={p.name} value={p.name}>
+                {p.name} ({p.hands})
+              </option>
+            ))}
+          </select>
+          <select value={filters.match} onChange={(e) => set('match', e.target.value)} className="input max-w-56">
+            <option value="">Match: all</option>
+            {(matches ?? []).map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
           <select value={filters.site} onChange={(e) => set('site', e.target.value)} className="input">
             <option value="">Site: all</option>
             {(sites ?? []).map((s) => (
               <option key={String(s)}>{String(s)}</option>
             ))}
           </select>
-          <select value={filters.game} onChange={(e) => set('game', e.target.value as StatsFilters['game'])} className="input">
+          <select value={filters.game} onChange={(e) => set('game', e.target.value)} className="input">
             <option value="">Game: all</option>
             <option value="cash">cash</option>
             <option value="tournament">tournament</option>
@@ -104,7 +152,15 @@ export function StatsPage() {
 
       {error && <p className="rounded-md bg-red-950/50 p-3 text-sm text-red-300">{error}</p>}
 
-      {hero && hero.hands === 0 && <p className="text-slate-400">No hands match these filters.</p>}
+      {hero && hero.hands === 0 && (
+        <p className="rounded-lg border border-slate-800 p-4 text-slate-400">
+          {filters.player
+            ? `${filters.player} has no hands with these filters.`
+            : report && report.players.length > 0
+              ? 'None of these hands has a hero (they are records of other players). Choose a player above, or click one in the table below, to see the stats from their point of view.'
+              : 'No hands match these filters.'}
+        </p>
+      )}
 
       {hero && hero.hands > 0 && report && (
         <>
@@ -123,7 +179,14 @@ export function StatsPage() {
           <ResultsGraph graph={report.graph} />
 
           <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-            <h2 className="mb-3 font-semibold">Hero</h2>
+            <div className="mb-3 flex items-center gap-3">
+              <h2 className="font-semibold">{who}</h2>
+              {filters.player && (
+                <Link to={playerHandsHref(filters.player, filters.match)} className="text-sm text-emerald-400 hover:underline">
+                  Browse {filters.player}&apos;s hands →
+                </Link>
+              )}
+            </div>
             <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-8">
               {STAT_KEYS.map((k) => (
                 <StatTile key={k} label={STAT_LABELS[k]} r={hero.stats[k]} />
@@ -134,10 +197,10 @@ export function StatsPage() {
           </section>
 
           <PositionTable report={report} />
-          {deviations && <DeviationSection s={deviations} />}
-          <OpponentsTable report={report} />
+          {deviations && <DeviationSection s={deviations} player={filters.player} />}
         </>
       )}
+      {report && report.players.length > 0 && <OpponentsTable report={report} perspective={filters.player} onPick={(name) => set('player', name)} />}
     </div>
   );
 }
@@ -274,9 +337,11 @@ function SummaryRow({ label, s, bold }: { label: string; s: StatsSummary; bold?:
 const SCENARIO_ORDER = ['RFI', 'vs-limp', 'vs-RFI', 'vs-3bet', 'vs-4bet+'] as const;
 const share = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(1)}%` : '—');
 
-function DeviationSection({ s }: { s: DeviationSummary }) {
+function DeviationSection({ s, player }: { s: DeviationSummary; player: string }) {
   const [threshold, setThreshold] = useInaccuracyThreshold();
   const deviating = s.counts.error + s.counts.inaccuracy + s.counts.sizing;
+  const handsHref = (deviation: string) =>
+    `/hands?${new URLSearchParams({ deviation, ...(player ? { as: player, all: '1' } : {}) })}`;
   return (
     <section className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/50 p-4">
       <div className="mb-3 flex flex-wrap items-center gap-3">
@@ -306,13 +371,13 @@ function DeviationSection({ s }: { s: DeviationSummary }) {
       ) : (
         <>
           <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
-            <Link to="/hands?deviation=deviation" className="rounded-lg bg-slate-800/60 px-3 py-2 hover:bg-slate-800">
+            <Link to={handsHref('deviation')} className="rounded-lg bg-slate-800/60 px-3 py-2 hover:bg-slate-800">
               <p className="text-[11px] uppercase tracking-wide text-slate-400">Deviation rate</p>
               <p className="text-lg font-semibold tabular-nums">{share(deviating, s.graded)}</p>
               <p className="text-[10px] text-slate-500">{deviating}/{s.graded} graded</p>
             </Link>
             {SEVERITIES.map((k) => (
-              <Link key={k} to={`/hands?deviation=${k}`} className="rounded-lg bg-slate-800/60 px-3 py-2 hover:bg-slate-800">
+              <Link key={k} to={handsHref(k)} className="rounded-lg bg-slate-800/60 px-3 py-2 hover:bg-slate-800">
                 <p className="text-[11px] uppercase tracking-wide text-slate-400">{SEVERITY_STYLE[k].label}</p>
                 <p className="text-lg font-semibold tabular-nums">{share(s.counts[k], s.graded)}</p>
                 <p className="text-[10px] text-slate-500">{s.counts[k]} decisions</p>
@@ -364,7 +429,7 @@ function DeviationTable({ title, rows }: { title: string; rows: (readonly [strin
 
 type OppSort = 'hands' | 'vpip' | 'pfr' | 'threeBet' | 'af' | 'wtsd' | 'net';
 
-function OpponentsTable({ report }: { report: StatsReport }) {
+function OpponentsTable({ report, perspective, onPick }: { report: StatsReport; perspective: string; onPick: (name: string) => void }) {
   const [minHands, setMinHands] = useState(1);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<OppSort>('hands');
@@ -395,8 +460,11 @@ function OpponentsTable({ report }: { report: StatsReport }) {
   return (
     <section className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/50 p-4">
       <div className="mb-3 flex flex-wrap items-center gap-3">
-        <h2 className="font-semibold">Opponents</h2>
-        <span className="text-xs text-slate-500">{report.players.length} players</span>
+        <h2 className="font-semibold">{report.hero.hands ? 'Opponents' : 'Players'}</h2>
+        <span className="text-xs text-slate-500">
+          {report.players.length} players · click one to see the stats from their point of view
+          {perspective ? ` instead of ${perspective}'s` : ''}
+        </span>
         <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name…" className="input ml-auto w-44 text-sm" />
         <label className="flex items-center gap-1 text-xs text-slate-400">
           min hands
@@ -419,7 +487,12 @@ function OpponentsTable({ report }: { report: StatsReport }) {
         </thead>
         <tbody>
           {rows.map((p) => (
-            <tr key={p.key} className="border-t border-slate-800">
+            <tr
+              key={p.key}
+              onClick={() => onPick(p.name)}
+              title={`View the stats from ${p.name}'s point of view`}
+              className="cursor-pointer border-t border-slate-800 hover:bg-slate-800/50"
+            >
               <td className="max-w-48 truncate py-1.5">{p.name}</td>
               <td className="py-1.5 text-slate-400">{p.site}</td>
               <td className="py-1.5 text-right">{p.summary.hands}</td>
@@ -435,7 +508,7 @@ function OpponentsTable({ report }: { report: StatsReport }) {
       </table>
       <p className="mt-2 text-xs text-slate-500">
         Small samples are noisy — opponent stats become meaningful after a few hundred hands. GGPoker names are
-        anonymized per session.
+        anonymized per session. Players are matched by name across sites.
       </p>
     </section>
   );

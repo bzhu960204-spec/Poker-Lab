@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { type AddressInfo } from 'node:net';
-import { createServer, type Server } from 'node:http';
+import { createServer, request as httpRequest, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -16,7 +16,7 @@ import {
   normalizeChart,
 } from '@nutsight/core';
 import { createApiHandler } from '../src/api';
-import { autoSnapshot, listSnapshots } from '../src/snapshots';
+import { autoSnapshot, listSnapshots, safetySnapshot } from '../src/snapshots';
 import { LibraryStore, StoreError } from '../src/store';
 
 const FIX = join(__dirname, '..', '..', '..', 'packages', 'core', 'test', 'fixtures', 'hh');
@@ -264,5 +264,55 @@ describe('HTTP API', () => {
     // Replacing a non-empty library keeps a snapshot of what was there.
     expect(((await call('GET', '/api/info')).body as LibraryInfo).snapshots).toHaveLength(1);
     expect((await call('GET', '/api/nope')).status).toBe(404);
+  });
+
+  it('rejects requests other web pages could send', async () => {
+    const post = (headers: Record<string, string>) =>
+      fetch(`${base}/api/hands/delete`, { method: 'POST', headers, body: JSON.stringify({ ids: [] }) }).then((r) => r.status);
+    expect(await post({ 'Content-Type': 'text/plain' })).toBe(415);
+    expect(await post({ 'Content-Type': 'application/json', Origin: 'https://evil.example' })).toBe(403);
+    expect(await post({ 'Content-Type': 'application/json', Origin: 'http://localhost:5199' })).toBe(200);
+    // A page on another domain that resolves to 127.0.0.1 (DNS rebinding) sends its own Host.
+    const status = await new Promise<number>((resolve, reject) =>
+      httpRequest(`${base}/api/info`, { headers: { Host: 'attacker.example' } }, (r) => resolve(r.statusCode!))
+        .on('error', reject)
+        .end(),
+    );
+    expect(status).toBe(421);
+  });
+
+  it('answers unchanged reads with 304 until something is written', async () => {
+    const first = await fetch(`${base}/api/hands`);
+    const etag = first.headers.get('ETag')!;
+    expect(etag).toBeTruthy();
+    expect((await fetch(`${base}/api/hands`, { headers: { 'If-None-Match': etag } })).status).toBe(304);
+    // A rejected write changes nothing, so cached data stays valid.
+    expect((await call('PATCH', '/api/hands/nope', { notes: 'x' })).status).toBe(404);
+    expect((await fetch(`${base}/api/hands`, { headers: { 'If-None-Match': etag } })).status).toBe(304);
+    await call('PATCH', `/api/hands/${encodeURIComponent(hands[0]!.id)}`, { notes: 'changed' });
+    const after = await fetch(`${base}/api/hands`, { headers: { 'If-None-Match': etag } });
+    expect(after.status).toBe(200);
+    expect(after.headers.get('ETag')).not.toBe(etag);
+  });
+
+  it('saves a safety snapshot before deleting a match', async () => {
+    const [m] = (await call('GET', '/api/matches')).body as MatchRecord[];
+    const before = ((await call('GET', '/api/info')).body as LibraryInfo).snapshots.length;
+    expect((await call('DELETE', `/api/matches/${m!.id}`)).status).toBe(200);
+    // The restore above took a snapshot moments ago, so this one is skipped as too recent.
+    expect(((await call('GET', '/api/info')).body as LibraryInfo).snapshots).toHaveLength(before);
+    expect((await call('DELETE', '/api/matches/nope')).status).toBe(404);
+  });
+});
+
+describe('safety snapshots', () => {
+  it('are taken before deleting unless a snapshot is recent, and pruned', () => {
+    const backups = join(dir, 'backups');
+    expect(safetySnapshot(store, backups)).toBeUndefined(); // empty library
+    store.importHands(hands, batch('2026-01-01T00:00:00.000Z'));
+    expect(safetySnapshot(store, backups)?.name).toMatch(/^safety-/);
+    expect(safetySnapshot(store, backups)).toBeUndefined();
+    for (let i = 0; i < 3; i++) safetySnapshot(store, backups, { minGapMs: 0, keep: 2, now: new Date(Date.now() + (i + 1) * 1000) });
+    expect(listSnapshots(backups)).toHaveLength(2);
   });
 });

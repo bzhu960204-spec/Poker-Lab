@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ICM_EXACT_MAX_PLAYERS, bubbleFactorMatrix, icmEquity, icmRequiredEquity } from '@nutsight/core';
+import { ICM_EXACT_MAX_PLAYERS, bubbleFactorMatrix, icmEquity, icmRequiredEquity, parsePayouts } from '@nutsight/core';
 import { PushFoldSection } from '../components/PushFoldSection';
 
 const PAYOUT_PRESETS: { label: string; value: string }[] = [
@@ -20,13 +20,6 @@ const DEFAULT_PLAYERS: Player[] = [
   { name: 'P3', stack: 3000 },
   { name: 'P4', stack: 1000 },
 ];
-
-function parsePayouts(text: string): number[] {
-  return text
-    .split(/[,\s/]+/)
-    .map(Number)
-    .filter((n) => Number.isFinite(n) && n > 0);
-}
 
 export function NashIcmPage() {
   return (
@@ -50,7 +43,7 @@ function IcmCalculator() {
   const [villain, setVillain] = useState(3);
   const [chipNeeded, setChipNeeded] = useState(33.3);
 
-  const payouts = useMemo(() => parsePayouts(payoutText), [payoutText]);
+  const payouts = useMemo(() => parsePayouts(payoutText).filter((n) => n > 0), [payoutText]);
   const stacks = useMemo(() => players.map((p) => p.stack), [players]);
   const totalChips = stacks.reduce((a, b) => a + b, 0);
   const prizePool = payouts.reduce((a, b) => a + b, 0);

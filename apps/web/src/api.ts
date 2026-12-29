@@ -25,20 +25,29 @@ export class ApiError extends Error {
 /** Set when the server cannot be reached at all (as opposed to an error response). */
 export class ServerUnreachableError extends Error {}
 
+/** Last response per GET path, reused when the server answers 304 (data unchanged since then). */
+const getCache = new Map<string, { etag: string; data: unknown }>();
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const cached = method === 'GET' ? getCache.get(path) : undefined;
+  const headers: Record<string, string> = {};
+  // Every write is JSON: the server rejects other content types to block cross-site requests.
+  if (method !== 'GET') headers['Content-Type'] = 'application/json';
+  if (cached) headers['If-None-Match'] = cached.etag;
   let res: Response;
   try {
-    res = await fetch(path, {
-      method,
-      ...(body !== undefined ? { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } } : {}),
-    });
+    res = await fetch(path, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
   } catch (e) {
     throw new ServerUnreachableError(`Cannot reach the Nutsight server (${(e as Error).message})`);
   }
+  // Same object as before, so React memos depending on it do not recompute.
+  if (res.status === 304 && cached) return cached.data as T;
   if (res.status === 502 || res.status === 503 || res.status === 504)
     throw new ServerUnreachableError(`Nutsight server unavailable (HTTP ${res.status})`);
   const data = (await res.json().catch(() => undefined)) as T | { error?: string } | undefined;
   if (!res.ok) throw new ApiError(res.status, (data as { error?: string } | undefined)?.error ?? `HTTP ${res.status}`);
+  const etag = res.headers.get('ETag');
+  if (method === 'GET' && etag) getCache.set(path, { etag, data });
   return data as T;
 }
 

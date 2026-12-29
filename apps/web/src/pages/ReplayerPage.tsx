@@ -7,7 +7,7 @@ import { formatAmount, useAmountUnit } from '../lib/amount';
 import { DecisionCard, SeverityBadge } from '../components/Deviation';
 import { decisionTitle, useDeviationAnalysis } from '../lib/analysis';
 import { useApi } from '../lib/data';
-import { gameLabel } from '../lib/handLabels';
+import { gameLabel, handDateLabel } from '../lib/handLabels';
 import { type MatchFilter, blindsLabel, handLabel, matchHref, matchNeighbors, matchReplayHref } from '../lib/match';
 import { useHand, useLibraryInfo, useMatches } from '../lib/queries';
 import { useStoredState } from '../lib/storage';
@@ -199,7 +199,7 @@ function ReplayerView({ id, matchId, autoplay, initialStep }: { id: string; matc
             <Link to={`/hands/${encodeURIComponent(hand.id)}`} className="hover:text-slate-200 hover:underline">
               {ohh.site_name} #{ohh.game_number}
             </Link>{' '}
-            · {gameLabel(hand)} · {new Date(ohh.start_date_utc).toLocaleString()}
+            · {gameLabel(hand)} · {handDateLabel(hand)}
           </p>
         </div>
         {!inMatch && parentMatch && parentMatch.hands.length > 1 && (
