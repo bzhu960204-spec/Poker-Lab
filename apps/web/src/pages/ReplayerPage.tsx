@@ -1,17 +1,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
-import { type ReplayStreet, type TableState, analyzeHand, applySeats, buildReplay, describeEvent, streetStartIndices } from '@nutsight/core';
+import {
+  type ActionDrillResult,
+  type Guess,
+  type GuessGrade,
+  type GuessSpot,
+  type ReplayStreet,
+  type TableState,
+  analyzeHand,
+  applySeats,
+  asPlayer,
+  buildReplay,
+  dealtPlayers,
+  describeEvent,
+  gradeGuess,
+  guessSpots,
+  latestDrillAnswers,
+  streetStartIndices,
+} from '@nutsight/core';
 import { api } from '../api';
 import { PokerTable } from '../components/PokerTable';
+import { TrainingPanel } from '../components/TrainingPanel';
 import { formatAmount, useAmountUnit } from '../lib/amount';
 import { DecisionCard, SeverityBadge } from '../components/Deviation';
 import { decisionTitle, useDeviationAnalysis } from '../lib/analysis';
 import { useApi } from '../lib/data';
 import { gameLabel, handDateLabel } from '../lib/handLabels';
 import { type MatchFilter, blindsLabel, handLabel, matchHref, matchNeighbors, matchReplayHref } from '../lib/match';
-import { useHand, useLibraryInfo, useMatches } from '../lib/queries';
+import { newDrillId, saveDrillResults, useDrillResults, useHand, useLibraryInfo, useMatches } from '../lib/queries';
 import { useStoredState } from '../lib/storage';
-import { FilterSelect } from './MatchesPage';
+import { trainingScore } from '../lib/training';
+import { FilterSelect } from '../components/FilterSelect';
 import { AllInList } from '../components/AllInReview';
 import { ActionLog, DecisionPanel, PanelSection } from '../components/ReplayPanels';
 import { reviewMatchHand, useMatchPayouts } from '../lib/allin';
@@ -52,23 +71,51 @@ export function ReplayerPage() {
   const [params] = useSearchParams();
   const matchId = params.get('m') ?? undefined;
   const initialStep = Number(params.get('step')) || 0;
+  const train = params.get('train') || undefined;
+  const actionParam = params.get('action');
   // Keyed so that all playback state resets when switching hands.
   return (
     <ReplayerView
-      key={`${id}|${matchId ?? ''}`}
+      key={`${id}|${matchId ?? ''}|${train ?? ''}`}
       id={id}
       matchId={matchId}
       autoplay={params.get('autoplay') === '1'}
       initialStep={initialStep}
+      initialAction={actionParam !== null && actionParam !== '' ? Number(actionParam) : undefined}
+      train={train}
     />
   );
 }
 
-function ReplayerView({ id, matchId, autoplay, initialStep }: { id: string; matchId?: string; autoplay: boolean; initialStep: number }) {
+function ReplayerView({
+  id,
+  matchId,
+  autoplay,
+  initialStep,
+  initialAction,
+  train,
+}: {
+  id: string;
+  matchId?: string;
+  autoplay: boolean;
+  initialStep: number;
+  /** Open at the decision before this OHH action number (links to training mistakes). */
+  initialAction?: number;
+  /** Player whose decisions are guessed ("Train as"). */
+  train?: string;
+}) {
   const navigate = useNavigate();
-  const hand = useHand(id);
+  const [, setParams] = useSearchParams();
+  const storedHand = useHand(id);
+  // Training as a player shows the hand from their seat: their cards, their chart check.
+  const hand = useMemo(() => (storedHand && train ? (asPlayer(storedHand, train) ?? storedHand) : storedHand), [storedHand, train]);
+  const trainee = useMemo(
+    () => (train && hand ? dealtPlayers(hand.ohh).find((p) => p.name === train)?.id : undefined),
+    [hand, train],
+  );
+  const training = trainee !== undefined;
   const [unit, setUnit] = useAmountUnit();
-  const [step, setStep] = useState(initialStep);
+  const [stepState, setStep] = useState<number | undefined>(initialAction === undefined ? initialStep : undefined);
   const [playRequested, setPlaying] = useState(autoplay);
   const [speed, setSpeed] = useStoredState('nutsight.replayer.speed', 1);
   const speedMs = (SPEEDS[speed] ?? SPEEDS[1]!).ms;
@@ -76,18 +123,21 @@ function ReplayerView({ id, matchId, autoplay, initialStep }: { id: string; matc
   const [revealOwn, setRevealOwn] = useStoredState('nutsight.replayer.reveal', false);
   const [revealPublic, setRevealPublic] = useStoredState('nutsight.replayer.revealPublic', true);
   const noHero = hand ? hand.ohh.hero_player_id == null : false;
-  const revealAll = noHero ? revealPublic : revealOwn;
+  // While training, other players' cards stay hidden until they are shown down.
+  const revealAll = !training && (noHero ? revealPublic : revealOwn);
   const setRevealAll = noHero ? setRevealPublic : setRevealOwn;
   const logRef = useRef<HTMLOListElement>(null);
   // Wide screens dock the side panel (collapsible, remembered); narrow screens show it as an overlay drawer.
   const wide = useMediaQuery('(min-width: 1024px)');
   const [panelDocked, setPanelDocked] = useStoredState('nutsight.replayer.panel', true);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [hideFuture, setHideFuture] = useStoredState('nutsight.replayer.spoilerFree', false);
+  const [spoilerFree, setHideFuture] = useStoredState('nutsight.replayer.spoilerFree', false);
+  const hideFuture = spoilerFree || training;
   const panelOpen = wide ? panelDocked : drawerOpen;
   const togglePanel = useCallback(() => (wide ? setPanelDocked(!panelDocked) : setDrawerOpen((o) => !o)), [wide, panelDocked, setPanelDocked]);
 
   const matchIndex = useMatches();
+  const drillResults = useDrillResults('action');
   const match = matchId ? matchIndex?.byId.get(matchId) : undefined;
   const matchPos = match ? match.hands.findIndex((h) => h.id === id) : -1;
   const inMatch = match !== undefined && matchPos >= 0 ? match : undefined;
@@ -105,7 +155,16 @@ function ReplayerView({ id, matchId, autoplay, initialStep }: { id: string; matc
   const steps = useMemo(() => (hand && ohh ? buildReplay(ohh, { boards: hand.ext.boards }) : []), [hand, ohh]);
   const streetIdx = useMemo(() => streetStartIndices(steps), [steps]);
   const last = Math.max(0, steps.length - 1);
-  const playing = playRequested && step < last;
+  // A link to a decision (?action=) opens on the step just before it, once the hand is loaded.
+  const step = stepState ?? Math.max(0, steps.findIndex((s) => s.actionNumber === initialAction) - 1);
+
+  const spots = useMemo(
+    () => (trainee !== undefined && ohh ? guessSpots(steps, trainee, ohh.big_blind_amount) : []),
+    [steps, trainee, ohh],
+  );
+  const [answers, setAnswers] = useState<ReadonlyMap<number, { guess: Guess; grade: GuessGrade }>>(new Map());
+  const pending = spots.find((s) => s.stepIndex === step && !answers.has(s.stepIndex));
+  const playing = playRequested && step < last && !pending;
   const { matcher, options } = useDeviationAnalysis();
   const analysis = useMemo(() => (hand && matcher ? analyzeHand(hand, matcher, options) : undefined), [hand, matcher, options]);
   const decisionByAction = useMemo(
@@ -116,33 +175,87 @@ function ReplayerView({ id, matchId, autoplay, initialStep }: { id: string; matc
   const neighbors = useApi(matchId ? null : `neighbors:${id}`, () => api.neighbors(id), ['hands']);
   const payouts = useMatchPayouts(inMatch);
   const allIns = useMemo(() => (hand ? reviewMatchHand(inMatch, hand, payouts) : []), [hand, inMatch, payouts]);
-  const prevHref = inMatch
-    ? matchNav?.prev && matchReplayHref(inMatch.id, matchNav.prev.id)
-    : neighbors?.prev && `/replayer/${encodeURIComponent(neighbors.prev)}`;
-  const nextHref = inMatch
-    ? matchNav?.next && matchReplayHref(inMatch.id, matchNav.next.id)
-    : neighbors?.next && `/replayer/${encodeURIComponent(neighbors.next)}`;
+  // Training carries over to the next / previous hand.
+  const withTrain = (href: string | undefined) =>
+    href && train ? `${href}${href.includes('?') ? '&' : '?'}${new URLSearchParams({ train })}` : href;
+  const prevHref = withTrain(
+    inMatch
+      ? matchNav?.prev && matchReplayHref(inMatch.id, matchNav.prev.id)
+      : neighbors?.prev && `/replayer/${encodeURIComponent(neighbors.prev)}`,
+  );
+  const nextHref = withTrain(
+    inMatch
+      ? matchNav?.next && matchReplayHref(inMatch.id, matchNav.next.id)
+      : neighbors?.next && `/replayer/${encodeURIComponent(neighbors.next)}`,
+  );
   const advancing = Boolean(playRequested && steps.length && step >= last && autoAdvance && inMatch && matchNav?.next);
 
   useEffect(() => {
     if (!playing) return;
-    const t = setTimeout(() => setStep((s) => Math.min(s + 1, last)), speedMs);
+    const t = setTimeout(() => setStep(Math.min(step + 1, last)), speedMs);
     return () => clearTimeout(t);
   }, [playing, step, last, speedMs]);
 
   // Match mode: when the hand has played out, continue with the next hand.
   useEffect(() => {
     if (!advancing || !inMatch || !matchNav?.next) return;
-    const t = setTimeout(() => navigate(matchReplayHref(inMatch.id, matchNav.next!.id, true)), speedMs * 2);
+    const t = setTimeout(() => navigate(withTrain(matchReplayHref(inMatch.id, matchNav.next!.id, true))!), speedMs * 2);
     return () => clearTimeout(t);
+    // withTrain only depends on `train`, which is fixed for this view.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [advancing, inMatch, matchNav?.next, navigate, speedMs]);
 
-  const go = useCallback((s: number) => setStep(Math.max(0, Math.min(last, s))), [last]);
+  // While training, moving forward stops at the next decision that has not been answered.
+  const go = useCallback(
+    (s: number) => {
+      const target = Math.max(0, Math.min(last, s));
+      const block = target > step ? spots.find((sp) => sp.stepIndex >= step && sp.stepIndex < target && !answers.has(sp.stepIndex)) : undefined;
+      setStep(block ? block.stepIndex : target);
+    },
+    [last, step, spots, answers],
+  );
   const togglePlay = useCallback(() => {
     if (advancing) return setPlaying(false);
-    if (step >= last) go(0);
-    setPlaying(!playing);
-  }, [advancing, step, last, go, playing]);
+    if (step >= last) {
+      go(0);
+      return setPlaying(true);
+    }
+    setPlaying(!playRequested);
+  }, [advancing, step, last, go, playRequested]);
+
+  const answer = (spot: GuessSpot, guess: Guess) => {
+    const grade = gradeGuess(spot, guess);
+    setAnswers((m) => new Map(m).set(spot.stepIndex, { guess, grade }));
+    const size = (i: number | undefined) => (i === undefined ? undefined : spot.sizes[i]?.label);
+    const result: ActionDrillResult = {
+      id: newDrillId(),
+      kind: 'action',
+      createdAt: new Date().toISOString(),
+      handId: id,
+      ...(inMatch ? { matchId: inMatch.id } : {}),
+      player: train!,
+      actionNumber: spot.actionNumber,
+      street: spot.street,
+      guess: guess.category,
+      ...(guess.category === 'aggressive' && size(guess.sizeIndex) ? { guessSize: size(guess.sizeIndex) } : {}),
+      actual: spot.actual.category,
+      ...(size(spot.actual.sizeIndex) ? { actualSize: size(spot.actual.sizeIndex) } : {}),
+      correct: grade.correct,
+      ...(grade.sizing !== undefined ? { sizing: grade.sizing } : {}),
+    };
+    saveDrillResults([result]).catch((e: Error) => console.error('Could not save the training answer', e));
+  };
+  const setTrain = (name: string) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (name) next.set('train', name);
+        else next.delete('train');
+        next.delete('action');
+        return next;
+      },
+      { replace: true },
+    );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -189,6 +302,9 @@ function ReplayerView({ id, matchId, autoplay, initialStep }: { id: string; matc
   const visibleAllIns = hideFuture ? allIns.filter((s) => s.stepIndex <= step) : allIns;
   const stepOfAction = (n: number) => steps.find((s) => s.actionNumber === n)?.index ?? Infinity;
   const visibleDecisions = (analysis?.decisions ?? []).filter((d) => !hideFuture || stepOfAction(d.spot.actionNumber) <= step);
+  const trainablePlayers = inMatch ? inMatch.players : dealtPlayers(storedHand?.ohh ?? ohh).map((p) => p.name);
+  const lastAnswered = spots.filter((s) => s.stepIndex <= step && answers.has(s.stepIndex)).at(-1);
+  const trainedResults = (drillResults ?? []).filter((r) => r.player === train && (!inMatch || r.matchId === inMatch.id));
 
   return (
     <div className="flex flex-col gap-4">
@@ -203,10 +319,24 @@ function ReplayerView({ id, matchId, autoplay, initialStep }: { id: string; matc
           </p>
         </div>
         {!inMatch && parentMatch && parentMatch.hands.length > 1 && (
-          <Link to={matchReplayHref(parentMatch.id, hand.id)} className="btn-secondary" title={`Step through ${parentMatch.name} hand by hand`}>
+          <Link to={withTrain(matchReplayHref(parentMatch.id, hand.id))!} className="btn-secondary" title={`Step through ${parentMatch.name} hand by hand`}>
             Watch as match ({parentMatch.hands.length} hands)
           </Link>
         )}
+        <select
+          value={train ?? ''}
+          onChange={(e) => setTrain(e.target.value)}
+          className={`rounded-md border px-2 py-1.5 text-sm ${train ? 'border-violet-700 bg-violet-950/40 text-violet-200' : 'border-slate-700 bg-slate-900'}`}
+          title="Guess what a player does before each of their decisions is shown"
+        >
+          <option value="">Train: off</option>
+          {train && !trainablePlayers.includes(train) && <option value={train}>Train as {train}</option>}
+          {trainablePlayers.map((name) => (
+            <option key={name} value={name}>
+              Train as {name}
+            </option>
+          ))}
+        </select>
         <NavButton to={prevHref} label="← Prev hand" />
         <NavButton to={nextHref} label="Next hand →" />
         <Link to={equityLink(state, revealAll)} className="btn-secondary" title="Open the current spot in the equity calculator">
@@ -260,6 +390,18 @@ function ReplayerView({ id, matchId, autoplay, initialStep }: { id: string; matc
           <PokerTable state={state} tableSize={ohh.table_size} dealerSeat={ohh.dealer_seat} revealAll={revealAll} format={fmt} />
 
           <p className="text-center text-sm text-slate-300">{describeEvent(state.event, fmt)}</p>
+          {train && (
+            <TrainingPanel
+              player={train}
+              spot={pending}
+              feedback={lastAnswered && { spot: lastAnswered, ...answers.get(lastAnswered.stepIndex)! }}
+              fmt={fmt}
+              onAnswer={answer}
+              hand={trainingScore([...answers.values()].map((a) => a.grade))}
+              overall={{ label: inMatch ? 'This match' : 'All hands', score: trainingScore(latestDrillAnswers(trainedResults)) }}
+              absent={!training}
+            />
+          )}
           {!(wide && panelOpen) && state.next && (
             <p className="-mt-2 text-center text-xs tabular-nums text-slate-400">
               <span className="text-slate-200">{nextName}</span> to act · pot {fmt(state.next.pot)}
@@ -282,7 +424,7 @@ function ReplayerView({ id, matchId, autoplay, initialStep }: { id: string; matc
               className="w-28 rounded-md bg-emerald-500 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400"
               title="Play / pause (Space)"
             >
-              {advancing ? '❚❚ Next hand…' : playing ? '❚❚ Pause' : step >= last ? '↻ Replay' : '▶ Play'}
+              {advancing ? '❚❚ Next hand…' : playRequested && step < last ? '❚❚ Pause' : step >= last ? '↻ Replay' : '▶ Play'}
             </button>
             <CtrlButton onClick={() => go(step + 1)} label="▶" title="Next (→)" />
             <CtrlButton onClick={() => go(last)} label="⏭" title="End (End)" />
@@ -321,8 +463,14 @@ function ReplayerView({ id, matchId, autoplay, initialStep }: { id: string; matc
                 </button>
               ) : null,
             )}
-            <label className="ml-3 flex items-center gap-1.5 text-slate-400">
-              <input type="checkbox" checked={revealAll} onChange={(e) => setRevealAll(e.target.checked)} className="accent-emerald-500" />
+            <label className="ml-3 flex items-center gap-1.5 text-slate-400" title={training ? 'Hidden while training' : undefined}>
+              <input
+                type="checkbox"
+                checked={revealAll}
+                disabled={training}
+                onChange={(e) => setRevealAll(e.target.checked)}
+                className="accent-emerald-500"
+              />
               Reveal known cards
             </label>
           </div>

@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router';
+import { useNavigate, useParams, useSearchParams } from 'react-router';
 import {
   type ChartScenario,
   type RangeChart,
@@ -12,6 +12,7 @@ import {
 } from '@nutsight/core';
 import sampleLibrary from '../../../../docs/import-formats/chart-library.example.json?raw';
 import { deleteChart, saveCharts, useCharts } from '../lib/queries';
+import { ChartCompare } from '../components/ChartCompare';
 import { ChartEditor } from '../components/ChartEditor';
 
 const SCENARIO_ORDER: ChartScenario[] = ['RFI', 'vs-limp', 'vs-RFI', 'vs-3bet', 'vs-4bet+'];
@@ -38,11 +39,14 @@ export function RangesPage() {
   const { id } = useParams();
   const selectedId = id ? decodeURIComponent(id) : undefined;
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
   const charts = useCharts();
   const selected = useMemo(
     () => (selectedId && charts ? (charts.find((c) => c.id === selectedId) ?? null) : undefined),
     [charts, selectedId],
   );
+  const vs = params.get('vs');
+  const compareTo = vs && vs !== selectedId ? charts?.find((c) => c.id === vs) : undefined;
   const [query, setQuery] = useState('');
   const [reports, setReports] = useState<ImportReport[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -178,25 +182,48 @@ export function RangesPage() {
         </nav>
       </aside>
 
-      <main className="min-w-0 flex-1">
+      <main className="flex min-w-0 flex-1 flex-col gap-4">
         {selected ? (
-          <ChartEditor
-            key={`${selected.id}@${selected.updatedAt}`}
-            chart={selected}
-            onSave={async (c) => {
-              await saveCharts([{ ...c, updatedAt: new Date().toISOString() }]);
-            }}
-            onDelete={async () => {
-              await deleteChart(selected.id);
-              navigate('/ranges');
-            }}
-            onDuplicate={async (c) => {
-              const copy = { ...c, id: `user:${Date.now().toString(36)}`, name: `${c.name} (copy)`, library: undefined, updatedAt: new Date().toISOString() };
-              await saveCharts([copy]);
-              open(copy.id);
-            }}
-            onExport={(c) => download(`${fileSafe(c.name)}.json`, exportChartLibrary(c.library ?? MY_CHARTS, [c], c.source))}
-          />
+          <>
+            <ChartEditor
+              key={`${selected.id}@${selected.updatedAt}`}
+              chart={selected}
+              onSave={async (c) => {
+                await saveCharts([{ ...c, updatedAt: new Date().toISOString() }]);
+              }}
+              onDelete={async () => {
+                await deleteChart(selected.id);
+                navigate('/ranges');
+              }}
+              onDuplicate={async (c) => {
+                const copy = { ...c, id: `user:${Date.now().toString(36)}`, name: `${c.name} (copy)`, library: undefined, updatedAt: new Date().toISOString() };
+                await saveCharts([copy]);
+                open(copy.id);
+              }}
+              onExport={(c) => download(`${fileSafe(c.name)}.json`, exportChartLibrary(c.library ?? MY_CHARTS, [c], c.source))}
+            />
+            <div className="flex items-center gap-2 text-sm">
+              <span className="text-slate-400">Compare with</span>
+              <select
+                value={compareTo?.id ?? ''}
+                onChange={(e) =>
+                  setParams(e.target.value ? { vs: e.target.value } : {}, { replace: true })
+                }
+                className="input max-w-md py-1.5"
+              >
+                <option value="">— choose a chart —</option>
+                {(charts ?? [])
+                  .filter((c) => c.id !== selected.id)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.library ? `${c.library} · ` : ''}
+                      {c.name}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            {compareTo && <ChartCompare a={selected} b={compareTo} />}
+          </>
         ) : selected === null ? (
           <p className="text-slate-400">Chart not found.</p>
         ) : (

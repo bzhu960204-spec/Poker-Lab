@@ -1,13 +1,13 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { type Hand, type Match, type MatchHand, parsePayouts } from '@nutsight/core';
+import { type ActionDrillResult, type Hand, type Match, type MatchHand, latestDrillAnswers, parsePayouts } from '@nutsight/core';
 import { HindsightBadge, VerdictBadge } from '../components/AllInReview';
 import { EditableName, MatchPicker, NotesEditor } from '../components/LibraryEditing';
 import { CardList } from '../components/PlayingCard';
+import { FilterSelect } from '../components/FilterSelect';
 import { StackChart } from '../components/StackChart';
 import { allInKindLabel, hasAllIn, reviewMatchHand, spotSummary } from '../lib/allin';
 import {
-  MATCH_FILTERS,
   type MatchFilter,
   NEW_MATCH,
   TAG_STYLE,
@@ -18,8 +18,9 @@ import {
   matchReplayHref,
   passesFilter,
 } from '../lib/match';
-import { deleteHands, deleteMatch, mergeMatch, moveHands, updateMatch, useHands, useMatches } from '../lib/queries';
+import { deleteHands, deleteMatch, mergeMatch, moveHands, updateMatch, useDrillResults, useHands, useMatches } from '../lib/queries';
 import { useStoredState } from '../lib/storage';
+import { trainHref, trainingScore } from '../lib/training';
 import { useAction } from '../lib/useAction';
 
 const dateLabel = (iso: string) => new Date(iso).toLocaleDateString();
@@ -216,9 +217,18 @@ function MatchDetail({ id }: { id: string }) {
             >
               hands
             </Link>
+            <Link
+              to={trainHref(matchReplayHref(match.id, match.hands[0]!.id), name)}
+              className="border-l border-slate-700 px-1.5 py-0.5 text-violet-300 hover:bg-slate-700 hover:text-violet-200"
+              title={`Guess ${name}'s decisions hand by hand`}
+            >
+              train
+            </Link>
           </span>
         ))}
       </section>
+
+      <TrainingSection match={match} />
 
       <section className="rounded-lg bg-slate-900 p-3">
         <h2 className="mb-2 text-sm font-medium text-slate-300">Chip stacks</h2>
@@ -462,6 +472,102 @@ function SelectionBar({
 /** Reviews many hands on the main thread, so very large matches wait for an explicit click. */
 const AUTO_REVIEW_HANDS = 40;
 
+/** "Guess the action" results in this match, per trained player, with the misses to retry. */
+function TrainingSection({ match }: { match: Match }) {
+  const results = useDrillResults('action');
+  const [openPlayer, setOpenPlayer] = useState<string>();
+  const rows = useMemo(() => {
+    const latest = latestDrillAnswers((results ?? []).filter((r) => r.matchId === match.id));
+    const byPlayer = new Map<string, ActionDrillResult[]>();
+    for (const r of latest) byPlayer.set(r.player, [...(byPlayer.get(r.player) ?? []), r]);
+    const order = new Map(match.hands.map((h, i) => [h.id, i]));
+    return [...byPlayer].map(([player, list]) => ({
+      player,
+      score: trainingScore(list),
+      decisions: list.length,
+      misses: list
+        .filter((r) => !r.correct || r.sizing === false)
+        .sort((a, b) => (order.get(a.handId) ?? 0) - (order.get(b.handId) ?? 0) || a.actionNumber - b.actionNumber),
+    }));
+  }, [results, match]);
+  if (!rows.length) return null;
+  const handOf = new Map(match.hands.map((h) => [h.id, h]));
+
+  return (
+    <section className="rounded-lg border border-violet-900/60 bg-violet-950/20 p-3 text-sm">
+      <h2 className="mb-2 font-medium text-violet-200">Training</h2>
+      <table className="w-full">
+        <thead className="text-left text-xs uppercase tracking-wide text-slate-500">
+          <tr>
+            <th className="px-2 py-1">Player</th>
+            <th className="px-2 py-1 text-right">Decisions guessed</th>
+            <th className="px-2 py-1 text-right">Right</th>
+            <th className="px-2 py-1 text-right">Size right</th>
+            <th className="px-2 py-1" />
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <Fragment key={r.player}>
+              <tr className="border-t border-slate-800/70">
+                <td className="px-2 py-1 font-medium">{r.player}</td>
+                <td className="px-2 py-1 text-right tabular-nums">{r.decisions}</td>
+                <td className="px-2 py-1 text-right tabular-nums">
+                  {r.score.correct} ({Math.round((r.score.correct / r.score.answered) * 100)}%)
+                </td>
+                <td className="px-2 py-1 text-right tabular-nums">{r.score.sized ? `${r.score.sizedRight}/${r.score.sized}` : '—'}</td>
+                <td className="px-2 py-1 text-right">
+                  {r.misses.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setOpenPlayer(openPlayer === r.player ? undefined : r.player)}
+                      className="text-violet-300 hover:underline"
+                    >
+                      {openPlayer === r.player ? 'Hide' : 'Show'} {r.misses.length} to retry
+                    </button>
+                  )}
+                </td>
+              </tr>
+              {openPlayer === r.player && (
+                <tr>
+                  <td colSpan={5} className="px-2 pb-2">
+                    <ul className="flex flex-col gap-0.5">
+                      {r.misses.map((m) => {
+                        const h = handOf.get(m.handId);
+                        return (
+                          <li key={m.id}>
+                            <Link
+                              to={trainHref(matchReplayHref(match.id, m.handId), m.player, m.actionNumber)}
+                              className="flex gap-3 rounded px-2 py-0.5 hover:bg-slate-800"
+                            >
+                              <span className="w-14 tabular-nums text-slate-500">{h ? handLabel(h) : '?'}</span>
+                              <span className="w-16 text-slate-400">{m.street}</span>
+                              <span className="text-slate-300">
+                                {m.player}: {GUESS_TEXT[m.actual]}
+                                {m.actualSize ? ` ${m.actualSize}` : ''}
+                              </span>
+                              <span className="text-red-300">
+                                you: {GUESS_TEXT[m.guess]}
+                                {m.guessSize ? ` ${m.guessSize}` : ''}
+                              </span>
+                            </Link>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </td>
+                </tr>
+              )}
+            </Fragment>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+const GUESS_TEXT = { fold: 'fold', passive: 'check/call', aggressive: 'bet/raise' } as const;
+
 function AllInSection({ match, onOpen }: { match: Match; onOpen: (handId: string, step: number) => void }) {
   const hands = useHands();
   // Edited locally and saved with the match when the field loses focus.
@@ -601,19 +707,3 @@ function Tags({ hand }: { hand: MatchHand }) {
   );
 }
 
-export function FilterSelect({ value, onChange }: { value: MatchFilter; onChange: (v: MatchFilter) => void }) {
-  return (
-    <select
-      value={value}
-      onChange={(e) => onChange(e.target.value as MatchFilter)}
-      className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1.5 text-sm"
-      title="Which hands to step through"
-    >
-      {MATCH_FILTERS.map((f) => (
-        <option key={f.value} value={f.value} title={f.title}>
-          {f.label}
-        </option>
-      ))}
-    </select>
-  );
-}

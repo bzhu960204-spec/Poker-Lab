@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
+  type DrillResult,
   type Hand,
   type LibraryBackup,
   type LibraryInfo,
@@ -176,6 +177,33 @@ describe('matches', () => {
   });
 });
 
+describe('drill results', () => {
+  const result = (id: string, createdAt: string): DrillResult => ({
+    id,
+    kind: 'range',
+    createdAt,
+    chartId: 'c',
+    chartName: 'CO open',
+    hand: 'AKs',
+    combo: 'AhKh',
+    chosen: 'fold',
+    frequency: 0,
+    verdict: 'mistake',
+  });
+
+  it('stores answers once, lists them in order and survives a backup', () => {
+    expect(store.addDrillResults([result('b', '2026-01-02'), result('a', '2026-01-01'), result('a', '2026-01-01')])).toBe(2);
+    expect(store.listDrillResults('range').map((r) => r.id)).toEqual(['a', 'b']);
+    expect(store.listDrillResults('action')).toEqual([]);
+    const other = new LibraryStore(':memory:');
+    other.restore(store.exportAll(), 'merge');
+    other.restore(store.exportAll(), 'merge');
+    expect(other.listDrillResults()).toHaveLength(2);
+    other.close();
+    expect(store.clearDrillResults('range')).toBe(2);
+  });
+});
+
 describe('snapshots', () => {
   it('snapshots at most once per interval and prunes old automatic snapshots', () => {
     const backups = join(dir, 'backups');
@@ -293,6 +321,15 @@ describe('HTTP API', () => {
     const after = await fetch(`${base}/api/hands`, { headers: { 'If-None-Match': etag } });
     expect(after.status).toBe(200);
     expect(after.headers.get('ETag')).not.toBe(etag);
+  });
+
+  it('accepts valid drill results only', async () => {
+    expect((await call('POST', '/api/drills', { results: [{ id: 'x', kind: 'nope' }] })).status).toBe(400);
+    expect((await call('GET', '/api/drills?kind=nope')).status).toBe(400);
+    const r = { id: 'h1', kind: 'action', createdAt: '2026-01-01', handId: 'PHH:1', player: 'Ann', actionNumber: 3, street: 'Flop', guess: 'fold', actual: 'fold', correct: true };
+    expect((await call('POST', '/api/drills', { results: [r] })).body).toEqual({ written: 1 });
+    expect((await call('GET', '/api/drills?kind=action')).body).toEqual([r]);
+    expect((await call('DELETE', '/api/drills?kind=action')).body).toEqual({ deleted: 1 });
   });
 
   it('saves a safety snapshot before deleting a match', async () => {

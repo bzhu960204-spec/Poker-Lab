@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  type DrillKind,
+  type DrillResult,
   type Hand,
   type ImportBatch,
   type ImportTarget,
@@ -8,6 +10,8 @@ import {
   type MatchRecord,
   type RangeChart,
   type RestoreMode,
+  DRILL_KINDS,
+  isDrillResult,
   isLibraryBackup,
 } from '@nutsight/core';
 import { createSnapshot, listSnapshots, safetySnapshot } from './snapshots';
@@ -212,7 +216,7 @@ export function createApiHandler({ store, backupsDir }: ApiOptions) {
       if (mode !== 'merge' && mode !== 'replace') throw new HttpError(400, 'mode must be "merge" or "replace"');
       const body = await readJson(req);
       if (!isLibraryBackup(body)) throw new HttpError(400, 'Not a Nutsight backup file (kind "nutsight-backup", version 1)');
-      if (!body.hands.every(isHand) || !body.charts.every(isChart) || !(body.matches ?? []).every(isMatchRecord))
+      if (!body.hands.every(isHand) || !body.charts.every(isChart) || !(body.matches ?? []).every(isMatchRecord) || !(body.drills ?? []).every(isDrillResult))
         throw new HttpError(400, 'Backup contains invalid records');
       // Keep a copy of the current state before overwriting anything.
       if (mode === 'replace' && (store.counts().hands || store.counts().charts)) createSnapshot(store, backupsDir, 'manual');
@@ -220,6 +224,18 @@ export function createApiHandler({ store, backupsDir }: ApiOptions) {
     }
 
     if (resource === 'snapshots' && method === 'POST') return send(res, 200, createSnapshot(store, backupsDir, 'manual'));
+
+    if (resource === 'drills' && !id) {
+      const kind = url.searchParams.get('kind') ?? undefined;
+      if (kind !== undefined && !DRILL_KINDS.includes(kind as DrillKind)) throw new HttpError(400, `kind must be one of ${DRILL_KINDS.join(', ')}`);
+      if (method === 'GET') return send(res, 200, store.listDrillResults(kind as DrillKind | undefined));
+      if (method === 'POST') {
+        const body = (await readJson(req)) as { results?: unknown };
+        if (!isArrayOf<DrillResult>(body?.results, isDrillResult)) throw new HttpError(400, 'Expected { results: DrillResult[] }');
+        return send(res, 200, { written: store.addDrillResults(body.results) });
+      }
+      if (method === 'DELETE') return send(res, 200, { deleted: store.clearDrillResults(kind as DrillKind | undefined) });
+    }
 
     throw new HttpError(404, `No route for ${method} ${url.pathname}`);
   }

@@ -10,6 +10,8 @@ import {
   chartToInput,
   classStrategy,
   comboStrategy,
+  compareCharts,
+  groupStrategy,
   handClassByName,
   importStudyJson,
   normalizeChart,
@@ -153,5 +155,20 @@ describe('study JSON import', () => {
   it('keeps the shipped JSON Schema in sync (run `npm run gen:schemas`)', () => {
     const shipped = JSON.parse(readFileSync(join(DOCS, 'chart-library.schema.json'), 'utf8'));
     expect(shipped).toEqual(JSON.parse(JSON.stringify(chartLibraryJsonSchema())));
+  });
+});
+
+describe('compareCharts', () => {
+  it('compares by action group, whatever the sizes are called', () => {
+    const a = normalizeChart({ ...base, rangeText: { 'raise:11bb': 'AA, KK', call: 'QQ' } }).chart;
+    const b = normalizeChart({ ...base, actions: [{ key: 'allin' }, { key: 'call' }], rangeText: { allin: 'AA', call: 'KK, QQ:0.5' } }).chart;
+    expect(groupStrategy({ 'raise:3x': 0.25, limp: 0.5 })).toEqual({ fold: 0.25, call: 0.5, raise: 0.25 });
+    const cmp = compareCharts(a, b);
+    expect(cmp.classes[cls('AA')]).toEqual({ a: { fold: 0, call: 0, raise: 1 }, b: { fold: 0, call: 0, raise: 1 } });
+    expect(cmp.classes[cls('KK')]!.b).toEqual({ fold: 0, call: 1, raise: 0 });
+    expect(cmp.combos.a).toEqual({ fold: 1326 - 18, call: 6, raise: 12 });
+    expect(cmp.combos.b).toEqual({ fold: 1326 - 15, call: 9, raise: 6 });
+    // KK (6 combos) and half of QQ (3 combos) are played differently.
+    expect(cmp.agreement).toBeCloseTo((1326 - 9) / 1326, 10);
   });
 });

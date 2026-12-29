@@ -33,14 +33,24 @@ Requires Node.js 22.13+ (uses the built-in `node:sqlite`).
 
 Details (conversion rules, edge cases): [docs/design.md §6.1](docs/design.md).
 
+## Studying
+
+- **Matches** group hands by tournament, event or session; rename, merge, split and annotate them.
+- **Player point of view**: Stats and Hands can show any player as the hero (e.g. Pluribus in a PHH dataset).
+- **Train as a player** in the replayer: it stops before each of that player's decisions, you guess, then it shows what they did. Results and misses to retry are listed on the match page.
+- **Range Trainer** (`/drill`): random spots and hands from your range charts, graded by chart frequency; missed hands come back more often.
+- **Compare charts** on the Ranges page (difference heat map).
+
 ## Data
 
-Hands, range charts and import logs live in one SQLite file, **`~/Nutsight/nutsight.db`**
+Hands, range charts, matches, training answers and import logs live in one SQLite file, **`~/Nutsight/nutsight.db`**
 (`C:\Users\<you>\Nutsight\nutsight.db`), independent of the browser. Set `NUTSIGHT_DATA_DIR`
-to use another folder. The server listens on 127.0.0.1 only; nothing leaves the machine.
+to use another folder. The server listens on 127.0.0.1 only and refuses requests from other
+web pages; nothing leaves the machine.
 
-- Snapshots (full copies of the database) are written to `~/Nutsight/backups/` at startup
-  (at most once a day, last 10 kept) and before a "replace" restore.
+- Snapshots (full copies of the database) are written to `~/Nutsight/backups/` once a day while
+  the app runs (last 10 kept), before a "replace" restore or a schema upgrade, and before
+  deleting a match, 20+ hands or all hands (last 20 of those kept).
 - **Import → Database** shows the file location and offers a JSON backup download, restore
   (merge or replace) and "Snapshot now".
 - Libraries from earlier versions, kept in the browser's IndexedDB, are moved into the

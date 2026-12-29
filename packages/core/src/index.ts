@@ -12,3 +12,4 @@ export * from './stats';
 export * from './analysis';
 export * from './library';
 export * from './match';
+export * from './drill';

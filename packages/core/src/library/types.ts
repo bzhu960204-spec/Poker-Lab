@@ -1,4 +1,5 @@
 import type { RangeChart } from '../chart/types';
+import type { DrillResult } from '../drill/types';
 import type { Hand } from '../hh/types';
 import type { ImportFailure } from '../hh/importer';
 import type { MatchRecord } from '../match/match';
@@ -30,6 +31,8 @@ export interface LibraryBackup {
   importBatches: ImportBatch[];
   /** Missing in backups from before matches were stored; hands are then grouped automatically. */
   matches?: MatchRecord[];
+  /** Training answers (replayer "guess the action", range trainer). */
+  drills?: DrillResult[];
 }
 
 export interface LibraryCounts {
@@ -72,6 +75,7 @@ export function isLibraryBackup(x: unknown): x is LibraryBackup {
     Array.isArray(b.hands) &&
     Array.isArray(b.charts) &&
     Array.isArray(b.importBatches) &&
-    (b.matches === undefined || Array.isArray(b.matches))
+    (b.matches === undefined || Array.isArray(b.matches)) &&
+    (b.drills === undefined || Array.isArray(b.drills))
   );
 }

@@ -200,8 +200,9 @@ interface ChartContext {
 | `matches` | `id`（随机 12 位 hex） | `name`, `updated_at` | `data` 为 `MatchRecord`（名称、备注、ICM 奖金、自动分组键 `keys`）。每场比赛至少有一手牌，变空的比赛会被自动删除 |
 | `charts` | `id` | `name`, `library`, `updated_at` | `data` 为 `RangeChart` |
 | `import_batches` | 自增 `id` | `imported_at`（唯一） | 导入日志、失败条目，以及新手牌进入了哪些比赛 |
+| `drill_results` | `id`（随机 UUID） | `kind`、`created_at` | `data` 为 `DrillResult`：回放器"猜动作"（`kind: action`）和范围训练器（`kind: range`）的每一次回答。id 随机，所以合并备份时不会重复 |
 
-表结构版本 2（`matches` 表和 `hands.match_id` 列）。从版本 1 升级时，先用 `beforeMigrate` 回调做一份快照（`npm start` / 开发服务器会存为 manual 快照），再按自动分组规则把已有手牌分配到比赛。
+表结构版本 3：版本 2 增加了 `matches` 表和 `hands.match_id` 列，版本 3 增加了 `drill_results` 表。从旧版本升级时，先用 `beforeMigrate` 回调做一份快照（`npm start` / 开发服务器会存为 manual 快照）；从版本 1 升级时，还会按自动分组规则把已有手牌分配到比赛。
 
 界面偏好（BB/金额单位、偏离阈值）仍放在浏览器 localStorage。
 
@@ -209,6 +210,7 @@ interface ChartContext {
 
 - 手牌：`GET|DELETE /hands`、`POST /hands/import`（服务端按 id 去重，新手牌按 `target` 放入比赛——`{ matchId }`、`{ newMatch: 名称 }`，或不传则自动分组——并记录导入批次）、`GET|PATCH|DELETE /hands/:id`（PATCH 可改 `tags`、`notes`）、`POST /hands/delete { ids }`、`GET /hands/:id/neighbors`。
 - 比赛：`GET /matches`、`POST /matches { name, handIds }`（用这些手牌新建比赛，即拆分）、`GET|PATCH|DELETE /matches/:id`（PATCH 可改 `name`、`notes`、`payouts`；DELETE 连同手牌一起删除）、`POST /matches/:id/hands { handIds }`（移入）、`POST /matches/:id/merge { into }`。
+- 训练：`GET /drills?kind=action|range`、`POST /drills { results }`（按 id 去重）、`DELETE /drills?kind=`（清空某类训练记录）。
 - 其他：`GET /info`、`GET /import-batches`、`GET|PUT /charts`、`DELETE /charts/:id`、`GET /backup`、`POST /restore?mode=merge|replace`、`POST /snapshots`。
 
 **请求检查**（防止浏览器里打开的其他网页调用本地 API）：
@@ -230,7 +232,7 @@ interface ChartContext {
   - `auto-`：服务运行期间每小时检查一次，距上次快照超过 24 小时就生成一份，保留 10 份。
   - `manual-`：手动生成，或在 "replace" 恢复、表结构升级之前生成，不会自动删除。
   - `safety-`：在删除比赛、一次删除 ≥ 20 手、删除全部手牌之前生成；10 分钟内已有快照则跳过；保留 20 份。
-- **JSON 备份**：`kind: "nutsight-backup"`，包含全部手牌（含原始文本和所属比赛）、比赛、范围图和导入日志，可以下载，也可以恢复：
+- **JSON 备份**：`kind: "nutsight-backup"`，包含全部手牌（含原始文本和所属比赛）、比赛、范围图、训练记录和导入日志，可以下载，也可以恢复：
   - merge：缺少的手牌、比赛和日志会补上（已有手牌保留原来的比赛）；范围图只在缺少或更新时写入。
   - replace：先清空，再导入。
   - 旧备份没有 `matches` 时，手牌按自动分组规则放入比赛。
@@ -370,6 +372,34 @@ interface ChartContext {
   - **ICM**：锦标赛中，如果用户在比赛页填写了奖金（按名次，支持 `1.2M 800k`、`50 30 20`、`1,000,000; 600,000` 等写法，随比赛保存在数据库中），就用该手开始时本桌各玩家的筹码，计算行动者对主要对手的泡沫因子（bubble factor），把所需权益换算为 ICM 所需权益。只知道本桌筹码，所以最适合决赛桌。
   - **界面**：比赛页的 "All-in decisions" 表（可只看 Nash Mistake 和 Wrong；全下手超过 40 手时点击后才计算），点击跳到回放器中对应的那一步（`&step=`）；回放器侧栏的 "All-in check" 列出本手的全下决策，当前步骤高亮。
 
+### 6.3.2 猜动作训练（Train as a player）
+
+在回放器里选 "Train as <玩家>"（URL `?train=<名字>`；比赛页每位玩家旁边有 "train" 链接），按该玩家的视角回放：
+
+- **显示**：用 `asPlayer` 把手牌转成该玩家为 Hero，所以只显示他的底牌（对手底牌要到摊牌才翻开，"Reveal known cards" 被禁用）；行动日志强制 spoiler-free，图表偏离和全下检查也只显示已经发生的动作。
+- **提问**：`guessSpots(steps, playerId, bb)`（`packages/core/src/drill/actionGuess.ts`）找出该玩家每一个下注决策（弃牌 / 过牌 / 跟注 / 下注 / 加注）。播放到决策前一步会自动停下；向前单步、拖动进度条或跳到某一街都会停在第一个没回答的决策上。可选项只包括当时可行的动作：面对下注才能弃牌，跟注后还有筹码才能加注。
+- **尺度**：选下注 / 加注后再选尺度：
+  - 下注：底池的 33% / 50% / 67% / 100% / 150%。
+  - 翻前开池：2 / 2.5 / 3 / 4 BB。
+  - 其他加注：当前下注的 2.5x / 3x / 4x。
+  - 每种情况都带 All-in；超过全下的预设会合并为 All-in。实际动作对应到对数距离最近的预设，全下对应 All-in。
+- **评分**（`gradeGuess`）：动作类别（fold / check·call / bet·raise）一致算对；类别对且是下注 / 加注时，再看尺度是否选中了最近的预设。快捷键：F 弃牌，C / K 跟注或过牌，R / B 下注或加注，1–9 选尺度。
+- **记录**：每次回答存为 `ActionDrillResult`（`drill_results` 表），带手牌 id、比赛 id、玩家、`actionNumber`、猜测和实际动作。面板显示本手成绩和本场成绩（每个决策取最近一次回答，`latestDrillAnswers`）。上一手 / 下一手和自动下一手都会保持训练状态。
+- **比赛页 "Training"**：按玩家列出已回答的决策数、正确率和尺度正确数，可以展开答错的决策；点击后用 `?train=&action=<actionNumber>` 回到那个决策重新回答。
+
+### 6.3.3 范围训练器（Range Trainer，`/drill`）
+
+- **出题**（`pickRangeQuestion`，`packages/core/src/drill/rangeDrill.ts`）：先从选定范围（全部 / 某个图库 / 某张图）中抽一张图，答错越多的图越容易被抽到；再按权重抽一类手牌，并随机取它的一个组合（显示具体花色）。手牌类权重（`classWeights`）：
+  - 基础 0.1；
+  - 图里有非弃牌动作 +1；
+  - 混合策略（没有任何动作 ≥ 95%）+1.5；
+  - 自身弃牌但上下左右相邻的格子有非弃牌动作（范围边缘）+1；
+  - 这张图里上次答错 +2。
+- **选项**：图里的动作加上弃牌，可以按 1–n 快捷键回答，Enter 进入下一题。
+- **评分**（`gradeRangeAnswer`）：选中频率最高的动作为 Best；所选动作频率 ≥ 20% 为 OK（也算对）；否则为 Mistake。答完显示各选项的频率，以及这张图的 13×13 网格并高亮这手牌。
+- **记录**：存为 `RangeDrillResult`。页面显示本次练习得分、所选范围内每类手牌最近一次回答的正确率，以及按图统计的正确率和仍然答错的手牌；可以清空训练器记录。
+- 没有范围图时会提示：在 Nash 页一键生成单挑推 / 弃图，或导入范围图。
+
 ### 6.4 权益计算（Equity）
 
 - **模式**：手牌对手牌、手牌对范围、范围对范围，最多 6 方；可指定公共牌和死牌。
@@ -401,6 +431,9 @@ interface ChartContext {
   - 可以直接粘贴文本范围。
 - **统计**：总组合数、所占百分比、各动作的组合数。
 - **管理**：按 `ChartContext` 组织成树形目录（游戏类型 → 筹码深度 → 场景 → 位置）；支持搜索、复制、对比两张图（差异热力图）。
+- **对比**（已实现）：在范围图页选中一张图，再在 "Compare with" 中选另一张（URL `?vs=<id>`）。`compareCharts`（`packages/core/src/chart/compare.ts`）把动作归为三组——fold、call（check / call / limp）、raise（raise / allin），所以不同尺度的同一种动作视为相同。
+  - 热力图可以切换 "Played（非弃牌）"、"Raise / all-in"、"Call / check"，按 B − A 的频率差着色：绿色表示 B 更多，红色表示 B 更少，格子里显示百分点。
+  - 旁边列出两张图各组的组合数及差值，以及按组合计的一致率 Σ min(A, B)。
 - **数据来源**：
   - (a) 用户自己创建；
   - (b) JSON 导入（§7）；
@@ -594,6 +627,8 @@ interface ChartContext {
 - 评估器：与已知结果对照，例如全部 C(52,5) = 2,598,960 种 5 张牌组合按牌型分类的计数必须精确。
 - 权益：与 Equilab / PokerStove 的公开数据对照，比如 AA vs KK ≈ 81.9%。
 - Nash：与公开的单挑 push/fold 表抽样对照，确认结果在合理误差内。
+- **CI**：`.github/workflows/ci.yml` 在每次 push 和 PR 时用 Node 24 运行 `npm ci`、`npm run lint`、`npm run typecheck`、`npm test`。
+- **前端加载**：各页面在 `router.tsx` 中用 `React.lazy` 按需加载，主包只包含布局和公共代码。
 
 ---
 

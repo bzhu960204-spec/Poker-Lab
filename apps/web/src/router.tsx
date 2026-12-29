@@ -1,29 +1,34 @@
-import type { ReactNode } from 'react';
+import { type ComponentType, type ReactNode, Suspense, lazy } from 'react';
 import { createBrowserRouter, Navigate } from 'react-router';
 import { AppLayout } from './components/AppLayout';
 import { NAV_ITEMS } from './nav';
-import { EquityPage } from './pages/EquityPage';
-import { NashIcmPage } from './pages/NashIcmPage';
-import { StatsPage } from './pages/StatsPage';
-import { ToolsPage } from './pages/ToolsPage';
-import { HandDetailPage } from './pages/HandDetailPage';
-import { HandsPage } from './pages/HandsPage';
-import { ImportPage } from './pages/ImportPage';
-import { MatchDetailPage, MatchesPage } from './pages/MatchesPage';
 import { PlaceholderPage } from './pages/PlaceholderPage';
-import { RangesPage } from './pages/RangesPage';
-import { ReplayerIndexPage, ReplayerPage } from './pages/ReplayerPage';
+
+/** Loads a page's code only when it is first visited. */
+function page<K extends string>(load: () => Promise<Record<K, ComponentType>>, name: K): ReactNode {
+  const Page: ComponentType = lazy(() => load().then((m) => ({ default: m[name] as ComponentType })));
+  return (
+    <Suspense fallback={<p className="text-slate-400">Loading…</p>}>
+      <Page />
+    </Suspense>
+  );
+}
+
+const matches = () => import('./pages/MatchesPage');
+const replayer = () => import('./pages/ReplayerPage');
+const ranges = page(() => import('./pages/RangesPage'), 'RangesPage');
 
 const IMPLEMENTED: Record<string, ReactNode> = {
-  hands: <HandsPage />,
-  matches: <MatchesPage />,
-  import: <ImportPage />,
-  ranges: <RangesPage />,
-  replayer: <ReplayerIndexPage />,
-  equity: <EquityPage />,
-  tools: <ToolsPage />,
-  nash: <NashIcmPage />,
-  stats: <StatsPage />,
+  hands: page(() => import('./pages/HandsPage'), 'HandsPage'),
+  matches: page(matches, 'MatchesPage'),
+  import: page(() => import('./pages/ImportPage'), 'ImportPage'),
+  ranges,
+  replayer: page(replayer, 'ReplayerIndexPage'),
+  equity: page(() => import('./pages/EquityPage'), 'EquityPage'),
+  tools: page(() => import('./pages/ToolsPage'), 'ToolsPage'),
+  nash: page(() => import('./pages/NashIcmPage'), 'NashIcmPage'),
+  stats: page(() => import('./pages/StatsPage'), 'StatsPage'),
+  drill: page(() => import('./pages/DrillPage'), 'DrillPage'),
 };
 
 export const router = createBrowserRouter([
@@ -32,10 +37,10 @@ export const router = createBrowserRouter([
     element: <AppLayout />,
     children: [
       { index: true, element: <Navigate to="/hands" replace /> },
-      { path: 'hands/:id', element: <HandDetailPage /> },
-      { path: 'matches/:id', element: <MatchDetailPage /> },
-      { path: 'replayer/:id', element: <ReplayerPage /> },
-      { path: 'ranges/:id', element: <RangesPage /> },
+      { path: 'hands/:id', element: page(() => import('./pages/HandDetailPage'), 'HandDetailPage') },
+      { path: 'matches/:id', element: page(matches, 'MatchDetailPage') },
+      { path: 'replayer/:id', element: page(replayer, 'ReplayerPage') },
+      { path: 'ranges/:id', element: ranges },
       ...NAV_ITEMS.map((n) => ({
         path: n.path,
         element: IMPLEMENTED[n.path] ?? <PlaceholderPage title={n.label} milestone={n.milestone} />,

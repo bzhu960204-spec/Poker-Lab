@@ -1,4 +1,6 @@
 import type {
+  DrillKind,
+  DrillResult,
   Hand,
   ImportBatch,
   ImportTarget,
@@ -90,4 +92,8 @@ export const api = {
   backupUrl: '/api/backup',
   restore: (backup: LibraryBackup, mode: RestoreMode) => request<RestoreResult>('POST', `/api/restore?mode=${mode}`, backup),
   snapshot: () => request<SnapshotInfo>('POST', '/api/snapshots'),
+
+  drills: (kind?: DrillKind) => request<DrillResult[]>('GET', `/api/drills${kind ? `?kind=${kind}` : ''}`),
+  addDrills: (results: DrillResult[]) => request<{ written: number }>('POST', '/api/drills', { results }),
+  clearDrills: (kind: DrillKind) => request<{ deleted: number }>('DELETE', `/api/drills?kind=${kind}`),
 };

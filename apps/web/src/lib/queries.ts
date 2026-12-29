@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { type Match, type RangeChart, STARRED_TAG, buildMatches } from '@nutsight/core';
+import { type DrillKind, type DrillResult, type Match, type RangeChart, STARRED_TAG, buildMatches } from '@nutsight/core';
 import { api } from '../api';
 import { invalidate, useApi } from './data';
 
@@ -70,6 +70,27 @@ export const isStarred = (tags: readonly string[] | undefined) => !!tags?.includ
 
 export const toggleStar = (id: string, tags: readonly string[] = []) =>
   updateHand(id, { tags: isStarred(tags) ? tags.filter((t) => t !== STARRED_TAG) : [...tags, STARRED_TAG] });
+
+// ---- training ----
+
+/** Training answers of one kind, oldest first. */
+export function useDrillResults<K extends DrillKind>(kind: K) {
+  return useApi(`drills:${kind}`, () => api.drills(kind), ['drills']) as Extract<DrillResult, { kind: K }>[] | undefined;
+}
+
+export async function saveDrillResults(results: DrillResult[]) {
+  if (!results.length) return;
+  await api.addDrills(results);
+  invalidate('drills');
+}
+
+export async function clearDrillResults(kind: DrillKind) {
+  await api.clearDrills(kind);
+  invalidate('drills');
+}
+
+/** Random id for a new training answer. */
+export const newDrillId = () => crypto.randomUUID();
 
 export async function saveCharts(charts: RangeChart[]) {
   if (!charts.length) return;

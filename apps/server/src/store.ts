@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import {
+  type DrillKind,
+  type DrillResult,
   type Hand,
   type ImportBatch,
   type ImportTarget,
@@ -17,7 +19,7 @@ import {
   planMatches,
 } from '@nutsight/core';
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 /** A request the store cannot carry out (unknown record or invalid input), with an HTTP status. */
 export class StoreError extends Error {
@@ -105,6 +107,17 @@ export class LibraryStore {
           );
         `);
         this.assignUnmatched();
+      }
+      if (version < 3) {
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS drill_results (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            data TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS drill_results_kind ON drill_results (kind, created_at);
+        `);
       }
       this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     });
@@ -438,6 +451,38 @@ export class LibraryStore {
     return result.changes ? Number(result.lastInsertRowid) : undefined;
   }
 
+  // ---- drill results ----
+
+  /** Training answers, oldest first. */
+  listDrillResults(kind?: DrillKind): DrillResult[] {
+    const rows = (
+      kind
+        ? this.db.prepare('SELECT data FROM drill_results WHERE kind = ? ORDER BY created_at, id').all(kind)
+        : this.db.prepare('SELECT data FROM drill_results ORDER BY created_at, id').all()
+    ) as { data: string }[];
+    return rows.map((r) => JSON.parse(r.data) as DrillResult);
+  }
+
+  /** Stores answers; ids already present are skipped. Returns how many were written. */
+  addDrillResults(results: readonly DrillResult[]): number {
+    const stmt = this.db.prepare('INSERT OR IGNORE INTO drill_results (id, kind, created_at, data) VALUES (?, ?, ?, ?)');
+    return this.transaction(() => {
+      let written = 0;
+      for (const r of results) written += Number(stmt.run(r.id, r.kind, r.createdAt, JSON.stringify(r)).changes);
+      return written;
+    });
+  }
+
+  /** Deletes training answers (of one kind). Returns how many were deleted. */
+  clearDrillResults(kind?: DrillKind): number {
+    return Number(
+      (kind
+        ? this.db.prepare('DELETE FROM drill_results WHERE kind = ?').run(kind)
+        : this.db.prepare('DELETE FROM drill_results').run()
+      ).changes,
+    );
+  }
+
   // ---- charts ----
 
   listCharts(): RangeChart[] {
@@ -485,6 +530,7 @@ export class LibraryStore {
       charts: this.listCharts(),
       importBatches: this.listBatches().reverse(),
       matches: this.listMatches(),
+      drills: this.listDrillResults(),
     };
   }
 
@@ -496,12 +542,15 @@ export class LibraryStore {
   restore(backup: LibraryBackup, mode: RestoreMode): RestoreResult {
     return this.transaction(() => {
       if (mode === 'replace')
-        this.db.exec('DELETE FROM hands; DELETE FROM import_batches; DELETE FROM charts; DELETE FROM matches;');
+        this.db.exec(
+          'DELETE FROM hands; DELETE FROM import_batches; DELETE FROM charts; DELETE FROM matches; DELETE FROM drill_results;',
+        );
       const matchesBefore = this.counts().matches;
       for (const m of backup.matches ?? []) this.writeMatch(m, true);
       const hands = this.putHands(backup.hands);
       this.assignUnmatched();
       this.pruneMatches();
+      this.addDrillResults(backup.drills ?? []);
       const charts = this.putCharts(backup.charts, mode === 'merge');
       let importBatches = 0;
       for (const b of backup.importBatches) if (this.addBatch(b) !== undefined) importBatches++;
