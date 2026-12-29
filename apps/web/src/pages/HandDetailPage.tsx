@@ -1,18 +1,27 @@
 import { useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router';
+import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { analyzeHand, computePositions, exportOhh, narrateHand } from '@nutsight/core';
+import { NotesEditor, StarButton } from '../components/LibraryEditing';
 import { CardList } from '../components/PlayingCard';
 import { formatAmount, useAmountUnit } from '../lib/amount';
 import { DecisionCard, SeverityBadge } from '../components/Deviation';
 import { decisionTitle, useDeviationAnalysis } from '../lib/analysis';
 import { gameLabel } from '../lib/handLabels';
-import { useHand } from '../lib/queries';
+import { matchHref } from '../lib/match';
+import { deleteHands, updateHand, useHand, useMatches } from '../lib/queries';
+import { useAction } from '../lib/useAction';
 
 export function HandDetailPage() {
   const { id } = useParams();
   const hand = useHand(id);
+  const navigate = useNavigate();
+  const location = useLocation();
+  const match = useMatches()?.byHand.get(id ?? '');
+  const remove = useAction();
   const [unit, setUnit] = useAmountUnit();
   const [tab, setTab] = useState<'actions' | 'raw' | 'json'>('actions');
+  // Back to the list the hand was opened from (keeps its filters), or to all hands for a direct link.
+  const back = () => (location.key !== 'default' ? navigate(-1) : navigate('/hands'));
 
   const rounds = useMemo(() => (hand ? narrateHand(hand.ohh) : []), [hand]);
   const positions = useMemo(() => (hand ? computePositions(hand.ohh) : new Map()), [hand]);
@@ -45,13 +54,19 @@ export function HandDetailPage() {
     a.click();
     URL.revokeObjectURL(a.href);
   };
+  const del = () =>
+    remove.run(async () => {
+      if (!confirm('Delete this hand from the library?')) return;
+      await deleteHands([hand.id]);
+      back();
+    });
 
   return (
     <div className="flex max-w-5xl flex-col gap-5">
       <div className="flex items-center gap-3 text-sm">
-        <Link to="/hands" className="text-slate-400 hover:text-slate-200">
-          ← Hands
-        </Link>
+        <button type="button" onClick={back} className="text-slate-400 hover:text-slate-200">
+          ← Back
+        </button>
         <div className="ml-auto flex rounded-md bg-slate-800 p-0.5">
           {(['bb', 'money'] as const).map((u) => (
             <button
@@ -73,15 +88,35 @@ export function HandDetailPage() {
         <button type="button" onClick={download} className="rounded-md bg-slate-800 px-3 py-1.5 hover:bg-slate-700">
           Export .ohh
         </button>
+        <button
+          type="button"
+          disabled={remove.busy}
+          onClick={() => void del()}
+          className="rounded-md bg-red-900/60 px-3 py-1.5 text-red-200 hover:bg-red-800 disabled:opacity-50"
+        >
+          Delete
+        </button>
       </div>
+      {remove.error && <p className="text-sm text-red-300">{remove.error}</p>}
 
       <header className="flex flex-wrap items-center gap-x-6 gap-y-2">
         <div>
-          <h1 className="text-xl font-semibold">
+          <h1 className="flex items-center gap-2 text-xl font-semibold">
+            <StarButton handId={hand.id} tags={ext.tags} className="text-2xl" />
             {ohh.site_name} #{ohh.game_number}
           </h1>
           <p className="text-sm text-slate-400">
-            {gameLabel(hand)} · {ohh.table_name} · {new Date(ohh.start_date_utc).toLocaleString()}
+            {gameLabel(hand)}
+            {ohh.table_name && ` · ${ohh.table_name}`} · {new Date(ohh.start_date_utc).toLocaleString()}
+            {match && (
+              <>
+                {' '}
+                · Match{' '}
+                <Link to={matchHref(match.id)} className="text-emerald-400 hover:underline">
+                  {match.name}
+                </Link>
+              </>
+            )}
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -104,6 +139,13 @@ export function HandDetailPage() {
           ))}
         </ul>
       )}
+
+      <NotesEditor
+        key={hand.id}
+        value={ext.notes ?? ''}
+        onSave={(notes) => updateHand(hand.id, { notes })}
+        placeholder="Notes on this hand (searchable from the Hands page)"
+      />
 
       {analysis && analysis.decisions.length > 0 && (
         <section className="text-sm">

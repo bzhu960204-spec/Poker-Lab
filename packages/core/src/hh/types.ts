@@ -133,7 +133,7 @@ export type OhhHand = z.infer<typeof ohhHandSchema>;
 export const POSITIONS = ['UTG', 'UTG1', 'UTG2', 'UTG3', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'] as const;
 export type Position = (typeof POSITIONS)[number];
 
-export type SourceFormat = 'pokerstars' | 'ggpoker' | 'ohh' | 'manual';
+export type SourceFormat = 'pokerstars' | 'ggpoker' | 'ohh' | 'phh' | 'manual';
 
 export type PreflopScenario = 'RFI' | 'vs-limp' | 'vs-RFI' | 'vs-3bet' | 'vs-4bet+' | 'walk';
 export type PotType = 'limped' | 'SRP' | '3bet' | '4bet+' | 'walk';
@@ -145,6 +145,8 @@ export interface HandExt {
   importedAt: string;
   tags: string[];
   notes?: string;
+  /** Stored match the hand belongs to (see `MatchRecord`). */
+  matchId?: string;
   /** All boards when the pot was run more than once (each a full 5-card board). */
   boards?: string[][];
   runItTwice?: boolean;

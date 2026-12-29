@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, Navigate, useNavigate, useParams } from 'react-router';
-import { type ReplayStreet, type TableState, analyzeHand, buildReplay, describeEvent, streetStartIndices } from '@nutsight/core';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
+import { type ReplayStreet, type TableState, analyzeHand, applySeats, buildReplay, describeEvent, streetStartIndices } from '@nutsight/core';
 import { api } from '../api';
 import { PokerTable } from '../components/PokerTable';
 import { formatAmount, useAmountUnit } from '../lib/amount';
@@ -8,7 +8,13 @@ import { DecisionCard, SeverityBadge } from '../components/Deviation';
 import { decisionTitle, useDeviationAnalysis } from '../lib/analysis';
 import { useApi } from '../lib/data';
 import { gameLabel } from '../lib/handLabels';
-import { useHand, useLibraryInfo } from '../lib/queries';
+import { type MatchFilter, blindsLabel, handLabel, matchHref, matchNeighbors, matchReplayHref } from '../lib/match';
+import { useHand, useLibraryInfo, useMatches } from '../lib/queries';
+import { useStoredState } from '../lib/storage';
+import { FilterSelect } from './MatchesPage';
+import { AllInList } from '../components/AllInReview';
+import { ActionLog, DecisionPanel, PanelSection } from '../components/ReplayPanels';
+import { reviewMatchHand, useMatchPayouts } from '../lib/allin';
 
 const SPEEDS = [
   { label: '0.5×', ms: 1600 },
@@ -16,6 +22,17 @@ const SPEEDS = [
   { label: '2×', ms: 450 },
 ];
 const STREETS: ReplayStreet[] = ['Start', 'Flop', 'Turn', 'River', 'Showdown', 'End'];
+
+function useMediaQuery(query: string): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      const mql = window.matchMedia(query);
+      mql.addEventListener('change', onChange);
+      return () => mql.removeEventListener('change', onChange);
+    },
+    () => window.matchMedia(query).matches,
+  );
+}
 
 /** /replayer without an id opens the most recent hand. */
 export function ReplayerIndexPage() {
@@ -32,21 +49,60 @@ export function ReplayerIndexPage() {
 
 export function ReplayerPage() {
   const { id = '' } = useParams();
+  const [params] = useSearchParams();
+  const matchId = params.get('m') ?? undefined;
+  const initialStep = Number(params.get('step')) || 0;
   // Keyed so that all playback state resets when switching hands.
-  return <ReplayerView key={id} id={id} />;
+  return (
+    <ReplayerView
+      key={`${id}|${matchId ?? ''}`}
+      id={id}
+      matchId={matchId}
+      autoplay={params.get('autoplay') === '1'}
+      initialStep={initialStep}
+    />
+  );
 }
 
-function ReplayerView({ id }: { id: string }) {
+function ReplayerView({ id, matchId, autoplay, initialStep }: { id: string; matchId?: string; autoplay: boolean; initialStep: number }) {
   const navigate = useNavigate();
   const hand = useHand(id);
   const [unit, setUnit] = useAmountUnit();
-  const [step, setStep] = useState(0);
-  const [playRequested, setPlaying] = useState(false);
-  const [speed, setSpeed] = useState(1);
-  const [revealAll, setRevealAll] = useState(false);
+  const [step, setStep] = useState(initialStep);
+  const [playRequested, setPlaying] = useState(autoplay);
+  const [speed, setSpeed] = useStoredState('nutsight.replayer.speed', 1);
+  const speedMs = (SPEEDS[speed] ?? SPEEDS[1]!).ms;
+  // Public records (no hero) are for studying others' play, so known cards are shown by default.
+  const [revealOwn, setRevealOwn] = useStoredState('nutsight.replayer.reveal', false);
+  const [revealPublic, setRevealPublic] = useStoredState('nutsight.replayer.revealPublic', true);
+  const noHero = hand ? hand.ohh.hero_player_id == null : false;
+  const revealAll = noHero ? revealPublic : revealOwn;
+  const setRevealAll = noHero ? setRevealPublic : setRevealOwn;
   const logRef = useRef<HTMLOListElement>(null);
+  // Wide screens dock the side panel (collapsible, remembered); narrow screens show it as an overlay drawer.
+  const wide = useMediaQuery('(min-width: 1024px)');
+  const [panelDocked, setPanelDocked] = useStoredState('nutsight.replayer.panel', true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [hideFuture, setHideFuture] = useStoredState('nutsight.replayer.spoilerFree', false);
+  const panelOpen = wide ? panelDocked : drawerOpen;
+  const togglePanel = useCallback(() => (wide ? setPanelDocked(!panelDocked) : setDrawerOpen((o) => !o)), [wide, panelDocked, setPanelDocked]);
 
-  const steps = useMemo(() => (hand ? buildReplay(hand.ohh, { boards: hand.ext.boards }) : []), [hand]);
+  const matchIndex = useMatches();
+  const match = matchId ? matchIndex?.byId.get(matchId) : undefined;
+  const matchPos = match ? match.hands.findIndex((h) => h.id === id) : -1;
+  const inMatch = match !== undefined && matchPos >= 0 ? match : undefined;
+  const parentMatch = matchIndex?.byHand.get(id);
+  const [filter, setFilter] = useStoredState<MatchFilter>('nutsight.match.filter', 'all');
+  const [autoAdvance, setAutoAdvance] = useStoredState('nutsight.match.autoAdvance', true);
+  const matchNav = useMemo(
+    () => (inMatch ? matchNeighbors(inMatch, matchPos, filter) : undefined),
+    [inMatch, matchPos, filter],
+  );
+
+  // Within a match every player keeps one seat, so the table does not reshuffle between hands.
+  const seats = inMatch?.seats;
+  const ohh = useMemo(() => (hand ? applySeats(hand.ohh, seats) : undefined), [hand, seats]);
+  const steps = useMemo(() => (hand && ohh ? buildReplay(ohh, { boards: hand.ext.boards }) : []), [hand, ohh]);
   const streetIdx = useMemo(() => streetStartIndices(steps), [steps]);
   const last = Math.max(0, steps.length - 1);
   const playing = playRequested && step < last;
@@ -57,15 +113,36 @@ function ReplayerView({ id }: { id: string }) {
     [analysis],
   );
 
-  const neighbors = useApi(`neighbors:${id}`, () => api.neighbors(id), ['hands']);
+  const neighbors = useApi(matchId ? null : `neighbors:${id}`, () => api.neighbors(id), ['hands']);
+  const payouts = useMatchPayouts(inMatch);
+  const allIns = useMemo(() => (hand ? reviewMatchHand(inMatch, hand, payouts) : []), [hand, inMatch, payouts]);
+  const prevHref = inMatch
+    ? matchNav?.prev && matchReplayHref(inMatch.id, matchNav.prev.id)
+    : neighbors?.prev && `/replayer/${encodeURIComponent(neighbors.prev)}`;
+  const nextHref = inMatch
+    ? matchNav?.next && matchReplayHref(inMatch.id, matchNav.next.id)
+    : neighbors?.next && `/replayer/${encodeURIComponent(neighbors.next)}`;
+  const advancing = Boolean(playRequested && steps.length && step >= last && autoAdvance && inMatch && matchNav?.next);
 
   useEffect(() => {
     if (!playing) return;
-    const t = setTimeout(() => setStep((s) => Math.min(s + 1, last)), SPEEDS[speed]!.ms);
+    const t = setTimeout(() => setStep((s) => Math.min(s + 1, last)), speedMs);
     return () => clearTimeout(t);
-  }, [playing, step, last, speed]);
+  }, [playing, step, last, speedMs]);
+
+  // Match mode: when the hand has played out, continue with the next hand.
+  useEffect(() => {
+    if (!advancing || !inMatch || !matchNav?.next) return;
+    const t = setTimeout(() => navigate(matchReplayHref(inMatch.id, matchNav.next!.id, true)), speedMs * 2);
+    return () => clearTimeout(t);
+  }, [advancing, inMatch, matchNav?.next, navigate, speedMs]);
 
   const go = useCallback((s: number) => setStep(Math.max(0, Math.min(last, s))), [last]);
+  const togglePlay = useCallback(() => {
+    if (advancing) return setPlaying(false);
+    if (step >= last) go(0);
+    setPlaying(!playing);
+  }, [advancing, step, last, go, playing]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -74,27 +151,32 @@ function ReplayerView({ id }: { id: string }) {
       else if (e.key === 'ArrowLeft') go(step - 1);
       else if (e.key === 'Home') go(0);
       else if (e.key === 'End') go(last);
-      else if (e.key === ' ') {
-        if (step >= last) go(0);
-        setPlaying(!playing);
-      }
-      else if (e.key === 'PageDown' && neighbors?.next) navigate(`/replayer/${encodeURIComponent(neighbors.next)}`);
-      else if (e.key === 'PageUp' && neighbors?.prev) navigate(`/replayer/${encodeURIComponent(neighbors.prev)}`);
+      else if (e.key === ' ') togglePlay();
+      else if (e.key === 'PageDown' && nextHref) navigate(nextHref);
+      else if (e.key === 'PageUp' && prevHref) navigate(prevHref);
+      else if ((e.key === 'p' || e.key === 'P') && !e.ctrlKey && !e.metaKey && !e.altKey) togglePanel();
+      else if (e.key === 'Escape' && !wide && drawerOpen) setDrawerOpen(false);
       else return;
       e.preventDefault();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [go, step, last, neighbors, navigate, playing]);
+  }, [go, step, last, prevHref, nextHref, navigate, togglePlay, togglePanel, wide, drawerOpen]);
 
   useEffect(() => {
-    logRef.current?.querySelector('[data-current="true"]')?.scrollIntoView({ block: 'nearest' });
+    // Scroll only the log container; scrollIntoView would also scroll the page and pull the table out of view.
+    const list = logRef.current;
+    const item = list?.querySelector<HTMLElement>('[data-current="true"]');
+    if (!list || !item) return;
+    const top = item.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+    const bottom = top + item.offsetHeight;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
   }, [step]);
 
   if (hand === undefined) return <p className="text-slate-400">Loading…</p>;
-  if (!hand) return <p className="text-slate-400">Hand not found.</p>;
+  if (!hand || !ohh) return <p className="text-slate-400">Hand not found.</p>;
 
-  const { ohh } = hand;
   const state = steps[Math.min(step, last)]!;
   const fmt = (n: number) =>
     formatAmount(n, unit, ohh.big_blind_amount, { currency: ohh.currency, tournament: ohh.tournament });
@@ -102,6 +184,11 @@ function ReplayerView({ id }: { id: string }) {
   // The decision just made on this step, otherwise the one about to be made.
   const activeDecision =
     decisionByAction.get(state.actionNumber ?? -1) ?? decisionByAction.get(steps[step + 1]?.actionNumber ?? -1);
+  const matchHand = inMatch?.hands[matchPos];
+  // Spoiler-free hides review results for actions that have not been played yet.
+  const visibleAllIns = hideFuture ? allIns.filter((s) => s.stepIndex <= step) : allIns;
+  const stepOfAction = (n: number) => steps.find((s) => s.actionNumber === n)?.index ?? Infinity;
+  const visibleDecisions = (analysis?.decisions ?? []).filter((d) => !hideFuture || stepOfAction(d.spot.actionNumber) <= step);
 
   return (
     <div className="flex flex-col gap-4">
@@ -115,8 +202,13 @@ function ReplayerView({ id }: { id: string }) {
             · {gameLabel(hand)} · {new Date(ohh.start_date_utc).toLocaleString()}
           </p>
         </div>
-        <NavButton to={neighbors?.prev} label="← Prev hand" />
-        <NavButton to={neighbors?.next} label="Next hand →" />
+        {!inMatch && parentMatch && parentMatch.hands.length > 1 && (
+          <Link to={matchReplayHref(parentMatch.id, hand.id)} className="btn-secondary" title={`Step through ${parentMatch.name} hand by hand`}>
+            Watch as match ({parentMatch.hands.length} hands)
+          </Link>
+        )}
+        <NavButton to={prevHref} label="← Prev hand" />
+        <NavButton to={nextHref} label="Next hand →" />
         <Link to={equityLink(state, revealAll)} className="btn-secondary" title="Open the current spot in the equity calculator">
           Equity ↗
         </Link>
@@ -132,27 +224,65 @@ function ReplayerView({ id }: { id: string }) {
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          onClick={togglePanel}
+          aria-pressed={panelOpen}
+          className={`rounded-md px-3 py-1.5 text-sm ${panelOpen ? 'bg-slate-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+          title="Show / hide the analysis panel (P)"
+        >
+          {panelOpen ? 'Hide panel' : 'Show panel'}
+        </button>
       </header>
 
-      <div className="flex flex-col gap-4 2xl:flex-row">
+      {inMatch && matchHand && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-emerald-900/60 bg-emerald-950/30 px-3 py-2 text-sm">
+          <Link to={matchHref(inMatch.id)} className="max-w-md truncate font-medium text-emerald-300 hover:underline" title={inMatch.name}>
+            {inMatch.name}
+          </Link>
+          <span className="tabular-nums text-slate-300">
+            Hand {handLabel(matchHand)} · {matchPos + 1} / {inMatch.hands.length}
+          </span>
+          <span className="tabular-nums text-slate-400">Blinds {blindsLabel(matchHand)}</span>
+          <span className="text-slate-400">{matchHand.playersDealt} players</span>
+          <div className="ml-auto flex items-center gap-3">
+            <FilterSelect value={filter} onChange={setFilter} />
+            <label className="flex items-center gap-1.5 text-slate-400" title="When a hand finishes playing, continue with the next one">
+              <input type="checkbox" checked={autoAdvance} onChange={(e) => setAutoAdvance(e.target.checked)} className="accent-emerald-500" />
+              Auto-advance
+            </label>
+          </div>
+        </div>
+      )}
+
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
         <div className="flex min-w-0 flex-1 flex-col gap-3">
           <PokerTable state={state} tableSize={ohh.table_size} dealerSeat={ohh.dealer_seat} revealAll={revealAll} format={fmt} />
 
           <p className="text-center text-sm text-slate-300">{describeEvent(state.event, fmt)}</p>
+          {!(wide && panelOpen) && state.next && (
+            <p className="-mt-2 text-center text-xs tabular-nums text-slate-400">
+              <span className="text-slate-200">{nextName}</span> to act · pot {fmt(state.next.pot)}
+              {state.next.toCall > 0 && (
+                <>
+                  {' '}· to call {fmt(state.next.toCall)} · odds {(state.next.potOdds * 100).toFixed(1)}% · MDF{' '}
+                  {((1 - state.next.toCall / state.next.pot) * 100).toFixed(1)}%
+                </>
+              )}{' '}
+              · SPR {state.next.spr.toFixed(2)}
+            </p>
+          )}
 
           <div className="flex flex-wrap items-center justify-center gap-2">
             <CtrlButton onClick={() => go(0)} label="⏮" title="Start (Home)" />
             <CtrlButton onClick={() => go(step - 1)} label="◀" title="Previous (←)" />
             <button
               type="button"
-              onClick={() => {
-                if (step >= last) go(0);
-                setPlaying(!playing);
-              }}
-              className="w-24 rounded-md bg-emerald-500 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400"
+              onClick={togglePlay}
+              className="w-28 rounded-md bg-emerald-500 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400"
               title="Play / pause (Space)"
             >
-              {playing ? '❚❚ Pause' : step >= last ? '↻ Replay' : '▶ Play'}
+              {advancing ? '❚❚ Next hand…' : playing ? '❚❚ Pause' : step >= last ? '↻ Replay' : '▶ Play'}
             </button>
             <CtrlButton onClick={() => go(step + 1)} label="▶" title="Next (→)" />
             <CtrlButton onClick={() => go(last)} label="⏭" title="End (End)" />
@@ -198,68 +328,73 @@ function ReplayerView({ id }: { id: string }) {
           </div>
         </div>
 
-        <aside className="flex w-full flex-col gap-3 2xl:w-80">
-          <section className="rounded-lg bg-slate-900 p-3 text-sm">
-            <h2 className="mb-2 font-medium text-slate-300">Next decision</h2>
-            {state.next ? (
-              <dl className="grid grid-cols-2 gap-x-3 gap-y-1">
-                <dt className="text-slate-400">Player</dt>
-                <dd className="truncate">{nextName}</dd>
-                <dt className="text-slate-400">Pot</dt>
-                <dd>{fmt(state.next.pot)}</dd>
-                <dt className="text-slate-400">To call</dt>
-                <dd>{state.next.toCall ? fmt(state.next.toCall) : '—'}</dd>
-                <dt className="text-slate-400">Pot odds</dt>
-                <dd>{state.next.toCall ? `${(state.next.potOdds * 100).toFixed(1)}%` : '—'}</dd>
-                <dt className="text-slate-400">MDF</dt>
-                <dd>
-                  {state.next.toCall
-                    ? `${((1 - state.next.toCall / state.next.pot) * 100).toFixed(1)}%`
-                    : '—'}
-                </dd>
-                <dt className="text-slate-400">SPR</dt>
-                <dd>{state.next.spr.toFixed(2)}</dd>
-              </dl>
-            ) : (
-              <p className="text-slate-500">No betting decision next.</p>
-            )}
-          </section>
+        {!wide && drawerOpen && (
+          <div className="fixed inset-0 z-30 bg-black/50" onClick={() => setDrawerOpen(false)} aria-hidden="true" />
+        )}
+        <aside
+          className={
+            !panelOpen
+              ? 'hidden'
+              : wide
+                ? 'scroll-thin sticky top-0 flex max-h-[calc(100vh-4rem)] w-80 shrink-0 flex-col gap-3 overflow-y-auto'
+                : 'fixed inset-y-0 right-0 z-40 flex w-80 max-w-[90vw] flex-col gap-3 overflow-y-auto border-l border-slate-800 bg-slate-950 p-3 shadow-2xl'
+          }
+        >
+          {!wide && (
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              className="self-end rounded px-2 py-1 text-sm text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+              title="Close (Esc)"
+            >
+              ✕ Close
+            </button>
+          )}
+          <DecisionPanel state={state} fmt={fmt} equityHref={equityLink(state, revealAll)} />
 
-          {analysis && analysis.decisions.length > 0 && (
-            <section className="rounded-lg bg-slate-900 p-3 text-sm">
-              <h2 className="mb-2 font-medium text-slate-300">Preflop vs chart</h2>
-              <div className="flex flex-col gap-2">
-                {analysis.decisions.map((d) => (
-                  <DecisionCard key={d.spot.actionNumber} d={d} active={d === activeDecision} />
-                ))}
-              </div>
-            </section>
+          {allIns.length > 0 && (
+            <PanelSection id="allin" title="All-in check">
+              {visibleAllIns.length ? (
+                <AllInList
+                  spots={visibleAllIns}
+                  activeStep={visibleAllIns.find((s) => s.stepIndex === step || s.stepIndex === step + 1)?.stepIndex}
+                  onSelect={go}
+                  fmtBB={(chips) => `${Number((chips / ohh.big_blind_amount).toFixed(1))} BB`}
+                />
+              ) : (
+                <p className="text-slate-500">Hidden until the all-in is played.</p>
+              )}
+            </PanelSection>
           )}
 
-          <section className="rounded-lg bg-slate-900 p-3 text-sm">
-            <h2 className="mb-2 font-medium text-slate-300">Action log</h2>
-            <ol ref={logRef} className="max-h-80 space-y-0.5 overflow-y-auto pr-1">
-              {steps.map((s) => {
-                const d = s.actionNumber !== undefined ? decisionByAction.get(s.actionNumber) : undefined;
-                return (
-                  <li key={s.index}>
-                    <button
-                      type="button"
-                      data-current={s.index === step}
-                      onClick={() => go(s.index)}
-                      className={`flex w-full items-center gap-2 rounded px-2 py-0.5 text-left ${
-                        s.index === step ? 'bg-emerald-500/20 text-emerald-200' : s.actorId === undefined ? 'text-amber-200/80 hover:bg-slate-800' : 'text-slate-300 hover:bg-slate-800'
-                      }`}
-                    >
-                      <span className="min-w-0 flex-1">{describeEvent(s.event, fmt)}</span>
-                      {d?.severity && <SeverityBadge severity={d.severity} title={decisionTitle(d)} />}
-                    </button>
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
-          <p className="text-xs text-slate-500">Keys: ← → step · Space play · Home/End · PgUp/PgDn change hand</p>
+          {analysis && analysis.decisions.length > 0 && (
+            <PanelSection id="chart" title="Preflop vs chart">
+              {visibleDecisions.length ? (
+                <div className="flex flex-col gap-2">
+                  {visibleDecisions.map((d) => (
+                    <DecisionCard key={d.spot.actionNumber} d={d} active={d === activeDecision} />
+                  ))}
+                </div>
+              ) : (
+                <p className="text-slate-500">Hidden until the first decision is played.</p>
+              )}
+            </PanelSection>
+          )}
+
+          <ActionLog
+            steps={steps}
+            step={step}
+            go={go}
+            fmt={fmt}
+            listRef={logRef}
+            hideFuture={hideFuture}
+            setHideFuture={setHideFuture}
+            badge={(s) => {
+              const d = s.actionNumber !== undefined ? decisionByAction.get(s.actionNumber) : undefined;
+              return d?.severity ? <SeverityBadge severity={d.severity} title={decisionTitle(d)} /> : null;
+            }}
+          />
+          <p className="text-xs text-slate-500">Keys: ← → step · Space play · Home/End · PgUp/PgDn change hand · P panel</p>
         </aside>
       </div>
     </div>
@@ -291,7 +426,7 @@ function CtrlButton({ onClick, label, title }: { onClick: () => void; label: str
 function NavButton({ to, label }: { to?: string; label: string }) {
   if (!to) return <span className="rounded-md bg-slate-900 px-3 py-1.5 text-sm text-slate-600">{label}</span>;
   return (
-    <Link to={`/replayer/${encodeURIComponent(to)}`} className="rounded-md bg-slate-800 px-3 py-1.5 text-sm hover:bg-slate-700">
+    <Link to={to} className="rounded-md bg-slate-800 px-3 py-1.5 text-sm hover:bg-slate-700">
       {label}
     </Link>
   );

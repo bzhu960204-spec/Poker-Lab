@@ -1,6 +1,7 @@
 import type { RangeChart } from '../chart/types';
 import type { Hand } from '../hh/types';
 import type { ImportFailure } from '../hh/importer';
+import type { MatchRecord } from '../match/match';
 
 /** Record of one import run (shown on the Import page). */
 export interface ImportBatch {
@@ -10,7 +11,12 @@ export interface ImportBatch {
   added: number;
   duplicates: number;
   failures: (ImportFailure & { source: string })[];
+  /** Matches the added hands went into. */
+  matches?: { id: string; name: string; hands: number; created: boolean }[];
 }
+
+/** Tag on `HandExt.tags` marking a starred hand. */
+export const STARRED_TAG = 'starred';
 
 export const LIBRARY_BACKUP_KIND = 'nutsight-backup';
 
@@ -22,12 +28,15 @@ export interface LibraryBackup {
   hands: Hand[];
   charts: RangeChart[];
   importBatches: ImportBatch[];
+  /** Missing in backups from before matches were stored; hands are then grouped automatically. */
+  matches?: MatchRecord[];
 }
 
 export interface LibraryCounts {
   hands: number;
   charts: number;
   importBatches: number;
+  matches: number;
 }
 
 export interface SnapshotInfo {
@@ -62,6 +71,7 @@ export function isLibraryBackup(x: unknown): x is LibraryBackup {
     b.version === 1 &&
     Array.isArray(b.hands) &&
     Array.isArray(b.charts) &&
-    Array.isArray(b.importBatches)
+    Array.isArray(b.importBatches) &&
+    (b.matches === undefined || Array.isArray(b.matches))
   );
 }

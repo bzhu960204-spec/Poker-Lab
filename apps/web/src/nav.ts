@@ -1,5 +1,6 @@
 export const NAV_ITEMS = [
   { path: 'hands', label: 'Hands', milestone: 'M2' },
+  { path: 'matches', label: 'Matches', milestone: 'M9' },
   { path: 'replayer', label: 'Replayer', milestone: 'M3' },
   { path: 'ranges', label: 'Ranges', milestone: 'M1' },
   { path: 'equity', label: 'Equity', milestone: 'M5' },

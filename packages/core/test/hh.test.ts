@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type Hand,
   computeLedger,
+  computePositions,
   detectFormat,
   exportOhh,
   importHandHistoryText,
@@ -155,8 +156,124 @@ describe('GGPoker', () => {
   });
 });
 
+describe('PHH (Poker Hand History, TOML)', () => {
+  const ivey = importFile('phh/dwan-ivey-2009.phh');
+  const samples = importFile('phh/samples.phhs');
+  const [foldAround, split, headsUp, sidePots] = samples.hands as [Hand, Hand, Hand, Hand];
+  const byName = (h: Hand, name: string) => h.ohh.players.find((p) => p.name === name)!.id;
+  const wins = (h: Hand) => h.ohh.pots.map((p) => [p.amount, p.player_wins.map((w) => [w.player_id, w.win_amount])]);
+
+  it('detects single-hand and multi-hand files', () => {
+    expect(ivey.format).toBe('phh');
+    expect(samples.format).toBe('phh');
+    expect(samples.hands).toHaveLength(4);
+  });
+
+  it('synthesizes forced bets, converts "cbr" raise-to totals and evaluates the showdown', () => {
+    const h = ivey.hands[0]!;
+    expect(h.ohh).toMatchObject({
+      site_name: 'PHH',
+      small_blind_amount: 1000,
+      big_blind_amount: 2000,
+      ante_amount: 500,
+      currency: 'USD',
+      hero_player_id: null,
+      dealer_seat: 3,
+      start_date_utc: '2009-01-01T00:00:00Z',
+    });
+    expect(h.ext.sourceFormat).toBe('phh');
+    const pre = h.ohh.rounds[0]!.actions;
+    expect(pre.slice(0, 5).map((a) => [a.player_id, a.action, a.amount])).toEqual([
+      [1, 'Post Ante', 500],
+      [2, 'Post Ante', 500],
+      [3, 'Post Ante', 500],
+      [1, 'Post SB', 1000],
+      [2, 'Post BB', 2000],
+    ]);
+    const turn = h.ohh.rounds.find((r) => r.street === 'Turn')!.actions;
+    expect(turn.map((a) => [a.player_id, a.action, a.amount, a.is_allin ?? false])).toEqual([
+      [1, 'Bet', 90000, false],
+      [3, 'Raise', 232600, false],
+      [1, 'Raise', 977100, true], // to 1,067,100 having put 90,000 in on this street
+      [3, 'Call', 262400, true], // short call: all-in
+    ]);
+    // Shows made on the turn are moved to the Showdown round.
+    expect(h.ohh.rounds.map((r) => r.street)).toEqual(['Preflop', 'Flop', 'Turn', 'River', 'Showdown']);
+    expect(computeLedger(h.ohh).returned.get(1)).toBe(572100);
+    // 7-high straight beats the wheel.
+    expect(wins(h)).toEqual([[1109500, [[byName(h, 'Tom Dwan'), 1109500]]]]);
+  });
+
+  it('uses finishing_stacks for the result', () => {
+    expect(foldAround.ohh.game_number).toMatch(/^1-[0-9a-f]{16}$/);
+    expect(wins(foldAround)).toEqual([[250, [[5, 250]]]]);
+    expect(foldAround.ohh.rounds).toHaveLength(1);
+    expect(foldAround.ext).toMatchObject({ potType: 'SRP', playersDealt: 6 });
+  });
+
+  it('splits a tied pot, giving the odd chip to the first player left of the button', () => {
+    expect(split.ohh.rounds[0]!.actions[0]).toMatchObject({ player_id: 3, action: 'Post Ante', amount: 1 });
+    expect(wins(split)).toEqual([[89, [[1, 45], [2, 44]]]]);
+    expect(split.ohh.rounds.at(-1)!.actions.map((a) => a.cards)).toEqual([['As', 'Kd'], ['Ah', 'Kc']]);
+  });
+
+  it('handles heads-up blind reversal, seats, time zones and rake from winnings', () => {
+    const h = headsUp.ohh;
+    expect(h).toMatchObject({ table_size: 6, dealer_seat: 6, table_name: 'Main 1', start_date_utc: '2024-03-11T00:30:00Z' });
+    expect(h.players.map((p) => [p.name, p.seat])).toEqual([['Alice', 3], ['Bob', 6]]);
+    expect(h.rounds[0]!.actions.map((a) => [a.player_id, a.action, a.amount])).toEqual([
+      [2, 'Post SB', 1],
+      [1, 'Post BB', 2],
+      [2, 'Raise', 5],
+      [1, 'Raise', 18],
+      [2, 'Call', 14],
+    ]);
+    expect(computePositions(h)).toEqual(new Map([[1, 'BB'], [2, 'BTN']]));
+    expect(h.pots).toEqual([{ number: 0, amount: 40, rake: 1, player_wins: [{ player_id: 1, win_amount: 39 }] }]);
+  });
+
+  it('builds side pots from a multi-way all-in', () => {
+    expect(sidePots.ohh.tournament).toBe(true);
+    expect(sidePots.ohh.tournament_info).toEqual({ name: 'Sample Tournament' });
+    expect(wins(sidePots)).toEqual([
+      [150, [[1, 150]]],
+      [100, [[2, 100]]],
+    ]);
+  });
+
+  it('re-importing the same file yields the same ids', () => {
+    const again = importFile('phh/samples.phhs').hands.map((h) => h.id);
+    expect(again).toEqual(samples.hands.map((h) => h.id));
+    expect(new Set(again).size).toBe(4);
+  });
+
+  it('reports unsupported variants and bad actions per hand', () => {
+    const base = 'antes = [0, 0]\nblinds_or_straddles = [1, 2]\nmin_bet = 2\nstarting_stacks = [100, 100]\n';
+    const r = importHandHistoryText(
+      `[1]\nvariant = "PO"\n${base}actions = []\n\n[2]\nvariant = "NT"\n${base}actions = ["p3 f"]\n\n[3]\nvariant = "NT"\n${base}actions = ["p2 f"]\n`,
+    );
+    expect(r.format).toBe('phh');
+    expect(r.hands).toHaveLength(1);
+    expect(r.failures.map((f) => f.message)).toEqual([
+      'Variant "PO" is not supported (only NT and FT hold\'em)',
+      'Action 1 ("p3 f"): Unknown actor "p3"',
+    ]);
+    expect(importHandHistoryText('variant = "NT"\nactions = [').failures[0]!.message).toMatch(/^Invalid PHH\/TOML/);
+  });
+
+  it('assumes a stack for unknown (inf) starting stacks with a warning', () => {
+    const r = importHandHistoryText(
+      'variant = "NT"\nantes = [0, 0]\nblinds_or_straddles = [1, 2]\nmin_bet = 2\nstarting_stacks = [inf, 100]\nactions = ["p2 cbr 6", "p1 f"]\n',
+    );
+    const h = r.hands[0]!;
+    expect(h.ohh.players[0]!.starting_stack).toBe(100);
+    expect(h.ext.warnings).toEqual(['Unknown starting stack for p1; assumed 100']);
+    expect(validateHand(h.ohh)).toEqual([]);
+  });
+});
+
 describe('all fixtures', () => {
-  const files = ['pokerstars', 'ggpoker'].flatMap((dir) => readdirSync(join(FIX, dir)).map((f) => `${dir}/${f}`));
+  const files = ['pokerstars', 'ggpoker', 'phh'].flatMap((dir) => readdirSync(join(FIX, dir)).map((f) => `${dir}/${f}`));
   // Real, private samples can be dropped in fixtures/hh/real (git-ignored).
   if (existsSync(join(FIX, 'real'))) files.push(...readdirSync(join(FIX, 'real')).map((f) => `real/${f}`));
 

@@ -1,8 +1,10 @@
 import type {
   Hand,
   ImportBatch,
+  ImportTarget,
   LibraryBackup,
   LibraryInfo,
+  MatchRecord,
   RangeChart,
   RestoreMode,
   RestoreResult,
@@ -57,10 +59,20 @@ export const api = {
   hands: () => request<Hand[]>('GET', '/api/hands'),
   hand: (id: string) => orNull(request<Hand>('GET', `/api/hands/${enc(id)}`)),
   neighbors: (id: string) => request<{ prev?: string; next?: string }>('GET', `/api/hands/${enc(id)}/neighbors`),
-  importHands: (hands: Hand[], batch: Omit<ImportBatch, 'id' | 'added' | 'duplicates'>) =>
-    request<ImportBatch>('POST', '/api/hands/import', { hands, batch }),
+  importHands: (hands: Hand[], batch: Omit<ImportBatch, 'id' | 'added' | 'duplicates'>, target?: ImportTarget) =>
+    request<ImportBatch>('POST', '/api/hands/import', { hands, batch, ...(target ? { target } : {}) }),
+  updateHand: (id: string, patch: { tags?: string[]; notes?: string }) => request<Hand>('PATCH', `/api/hands/${enc(id)}`, patch),
+  deleteHands: (ids: string[]) => request<{ deleted: number }>('POST', '/api/hands/delete', { ids }),
   clearHands: () => request<{ ok: true }>('DELETE', '/api/hands'),
   importBatches: (limit?: number) => request<ImportBatch[]>('GET', `/api/import-batches${limit ? `?limit=${limit}` : ''}`),
+
+  matches: () => request<MatchRecord[]>('GET', '/api/matches'),
+  createMatch: (name: string, handIds: string[]) => request<MatchRecord>('POST', '/api/matches', { name, handIds }),
+  updateMatch: (id: string, patch: { name?: string; notes?: string; payouts?: string }) =>
+    request<MatchRecord>('PATCH', `/api/matches/${enc(id)}`, patch),
+  deleteMatch: (id: string) => request<{ deletedHands: number }>('DELETE', `/api/matches/${enc(id)}`),
+  moveHands: (matchId: string, handIds: string[]) => request<{ moved: number }>('POST', `/api/matches/${enc(matchId)}/hands`, { handIds }),
+  mergeMatch: (id: string, into: string) => request<MatchRecord>('POST', `/api/matches/${enc(id)}/merge`, { into }),
 
   charts: () => request<RangeChart[]>('GET', '/api/charts'),
   putCharts: (charts: RangeChart[]) => request<{ written: number }>('PUT', '/api/charts', charts),

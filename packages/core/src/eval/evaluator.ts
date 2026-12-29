@@ -143,6 +143,26 @@ function evaluateMasks(
 
 export const handCategory = (v: HandValue): HandCategory => (v >>> 26) as HandCategory;
 
+/** Best 5-card hand from 5..7 cards, plus the indices (into `cards`) of the five cards used. */
+export function bestFive(cards: readonly Card[]): { value: HandValue; indices: number[] } {
+  const n = cards.length;
+  if (n < 5 || n > 7) throw new Error(`bestFive needs 5..7 cards, got ${n}`);
+  const hand = new Array<Card>(5);
+  let best: { value: HandValue; indices: number[] } = { value: -1, indices: [] };
+  const idx = [0, 1, 2, 3, 4];
+  for (;;) {
+    for (let i = 0; i < 5; i++) hand[i] = cards[idx[i]!]!;
+    const value = evaluate(hand, 5);
+    if (value > best.value) best = { value, indices: idx.slice() };
+    // Advance to the next 5-combination of n indices in lexicographic order.
+    let i = 4;
+    while (i >= 0 && idx[i] === n - 5 + i) i--;
+    if (i < 0) return best;
+    idx[i]!++;
+    for (let j = i + 1; j < 5; j++) idx[j] = idx[j - 1]! + 1;
+  }
+}
+
 const maskRanks = (m: number): string => {
   let out = '';
   for (let b = 12; b >= 0; b--) if (m & (1 << b)) out += RANKS[b];

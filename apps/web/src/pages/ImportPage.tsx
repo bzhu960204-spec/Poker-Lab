@@ -1,13 +1,15 @@
 import { useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { type ImportBatch, exportOhh, isLibraryBackup } from '@nutsight/core';
+import { type ImportBatch, type ImportTarget, exportOhh, isLibraryBackup } from '@nutsight/core';
 import { api } from '../api';
+import { MatchPicker } from '../components/LibraryEditing';
 import { invalidate, useApi } from '../lib/data';
 import { deleteLegacy, useLegacyStatus } from '../lib/legacy';
-import { useLibraryInfo } from '../lib/queries';
+import { NEW_MATCH, matchHref } from '../lib/match';
+import { useLibraryInfo, useMatches } from '../lib/queries';
 import { runImport } from '../workers/runImport';
 
-const ACCEPT = '.txt,.ohh,.json';
+const ACCEPT = '.txt,.ohh,.json,.phh,.phhs';
 
 export function ImportPage() {
   const [busy, setBusy] = useState(false);
@@ -15,20 +17,25 @@ export function ImportPage() {
   const [lastBatch, setLastBatch] = useState<ImportBatch>();
   const [paste, setPaste] = useState('');
   const [dragOver, setDragOver] = useState(false);
+  const [dest, setDest] = useState('');
+  const [newMatchName, setNewMatchName] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
 
   const info = useLibraryInfo();
+  const matches = useMatches()?.matches;
   const handCount = info?.counts.hands;
   const batches = useApi('batches:10', () => api.importBatches(10), ['batches']);
   const olderBatches = batches?.filter((b) => b.id !== lastBatch?.id) ?? [];
+  const target: ImportTarget | undefined = !dest ? undefined : dest === NEW_MATCH ? { newMatch: newMatchName.trim() } : { matchId: dest };
+  const blocked = busy || (dest === NEW_MATCH && !newMatchName.trim());
 
   const doImport = async (sources: { name: string; file?: File; text?: string }[]) => {
-    if (sources.length === 0) return;
+    if (sources.length === 0 || blocked) return;
     setBusy(true);
     setError(undefined);
     try {
-      setLastBatch(await runImport(sources));
+      setLastBatch(await runImport(sources, target));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -39,7 +46,7 @@ export function ImportPage() {
   const importFiles = (files: FileList | null) =>
     doImport(
       [...(files ?? [])]
-        .filter((f) => /\.(txt|ohh|json)$/i.test(f.name))
+        .filter((f) => /\.(txt|ohh|json|phhs?)$/i.test(f.name))
         .map((file) => ({ name: file.webkitRelativePath || file.name, file })),
     );
 
@@ -65,10 +72,37 @@ export function ImportPage() {
       <header>
         <h1 className="text-2xl font-semibold">Import Hand Histories</h1>
         <p className="text-sm text-slate-400">
-          PokerStars and GGPoker text files, or Open Hand History (<code>.ohh</code> / JSON). Everything is stored in a
-          database file on this computer.
+          PokerStars and GGPoker text files, Open Hand History (<code>.ohh</code> / JSON), or Poker Hand History (
+          <code>.phh</code> / <code>.phhs</code>, hold&apos;em only). Everything is stored in a database file on this
+          computer.
         </p>
       </header>
+
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="text-slate-400">Put new hands into</span>
+        <MatchPicker
+          matches={matches ?? []}
+          value={dest}
+          onChange={setDest}
+          placeholder="Matches by tournament / event / session (automatic)"
+        />
+        {dest === NEW_MATCH && (
+          <input
+            value={newMatchName}
+            onChange={(e) => setNewMatchName(e.target.value)}
+            placeholder="Name of the new match"
+            className="input w-64 py-1.5"
+          />
+        )}
+        <span className="text-xs text-slate-500">
+          {dest === NEW_MATCH
+            ? 'All hands of this import go into one new match.'
+            : dest
+              ? 'All hands of this import are added to that match.'
+              : 'Later imports of the same tournament or event join its existing match.'}{' '}
+          Hands already in the library are skipped and stay where they are.
+        </span>
+      </div>
 
       <div
         onDragOver={(e) => {
@@ -85,11 +119,13 @@ export function ImportPage() {
           dragOver ? 'border-emerald-400 bg-emerald-500/10' : 'border-slate-700 bg-slate-900/40'
         }`}
       >
-        <p className="text-slate-300">{busy ? 'Importing…' : 'Drop hand-history files here'}</p>
+        <p className="text-slate-300">
+          {busy ? 'Importing…' : blocked ? 'Enter a name for the new match first' : 'Drop hand-history files here'}
+        </p>
         <div className="flex gap-2">
           <button
             type="button"
-            disabled={busy}
+            disabled={blocked}
             onClick={() => fileInput.current?.click()}
             className="rounded-md bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
           >
@@ -97,7 +133,7 @@ export function ImportPage() {
           </button>
           <button
             type="button"
-            disabled={busy}
+            disabled={blocked}
             onClick={() => folderInput.current?.click()}
             className="rounded-md bg-slate-800 px-4 py-2 text-sm text-slate-200 hover:bg-slate-700 disabled:opacity-50"
           >
@@ -139,7 +175,7 @@ export function ImportPage() {
         />
         <button
           type="button"
-          disabled={busy || !paste.trim()}
+          disabled={blocked || !paste.trim()}
           onClick={() => void doImport([{ name: 'pasted text', text: paste }]).then(() => setPaste(''))}
           className="mt-2 rounded-md bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950 disabled:opacity-50"
         >
@@ -236,7 +272,7 @@ function DatabaseSection() {
         return 'Restore cancelled.';
       const r = await api.restore(data, mode);
       invalidate('hands', 'charts', 'batches');
-      return `Restored (${mode}): ${r.written.hands} hands, ${r.written.charts} charts, ${r.written.importBatches} import logs written.`;
+      return `Restored (${mode}): ${r.written.hands} hands, ${r.written.matches} matches, ${r.written.charts} charts, ${r.written.importBatches} import logs written.`;
     });
 
   return (
@@ -254,7 +290,8 @@ function DatabaseSection() {
           <dd className="break-all font-mono text-xs">{info.dbPath}</dd>
           <dt className="text-slate-400">Contents</dt>
           <dd>
-            {info.counts.hands.toLocaleString()} hands · {info.counts.charts} charts · {info.counts.importBatches} import logs
+            {info.counts.hands.toLocaleString()} hands · {info.counts.matches.toLocaleString()} matches · {info.counts.charts} charts ·{' '}
+            {info.counts.importBatches} import logs
           </dd>
           <dt className="text-slate-400">Snapshots</dt>
           <dd>
@@ -359,6 +396,18 @@ function BatchReport({ batch, highlight }: { batch: ImportBatch; highlight?: boo
           </li>
         ))}
       </ul>
+      {batch.matches && batch.matches.length > 0 && (
+        <ul className="mt-2 flex flex-col gap-0.5 text-xs">
+          {batch.matches.map((m) => (
+            <li key={m.id} className="text-slate-400">
+              {m.hands} → {m.created ? 'new match ' : ''}
+              <Link to={matchHref(m.id)} className="text-emerald-400 hover:underline">
+                {m.name}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
       {batch.failures.length > 0 && (
         <details className="mt-2">
           <summary className="cursor-pointer text-xs text-red-300">Show failures</summary>

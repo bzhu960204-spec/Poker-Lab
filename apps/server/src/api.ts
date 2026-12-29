@@ -2,13 +2,15 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   type Hand,
   type ImportBatch,
+  type ImportTarget,
   type LibraryInfo,
+  type MatchRecord,
   type RangeChart,
   type RestoreMode,
   isLibraryBackup,
 } from '@nutsight/core';
 import { createSnapshot, listSnapshots } from './snapshots';
-import type { LibraryStore } from './store';
+import { type LibraryStore, StoreError } from './store';
 
 export interface ApiOptions {
   store: LibraryStore;
@@ -51,6 +53,39 @@ const isChart = (c: unknown) => {
   const x = c as RangeChart;
   return typeof x?.id === 'string' && typeof x.name === 'string' && typeof x.updatedAt === 'string' && !!x.context;
 };
+const isString = (s: unknown) => typeof s === 'string';
+const isMatchRecord = (m: unknown) => {
+  const x = m as MatchRecord;
+  return (
+    typeof x?.id === 'string' &&
+    typeof x.name === 'string' &&
+    isArrayOf<string>(x.keys, isString) &&
+    typeof x.createdAt === 'string' &&
+    typeof x.updatedAt === 'string'
+  );
+};
+const isImportTarget = (t: unknown): t is ImportTarget => {
+  const x = t as { matchId?: unknown; newMatch?: unknown };
+  return !!x && (typeof x.matchId === 'string' || typeof x.newMatch === 'string');
+};
+/** Optional string fields of a PATCH body; anything else is rejected. */
+function stringFields<K extends string>(body: unknown, keys: readonly K[]): Partial<Record<K, string>> {
+  if (!body || typeof body !== 'object') throw new HttpError(400, 'Expected a JSON object');
+  const out: Partial<Record<K, string>> = {};
+  for (const k of keys) {
+    const v = (body as Record<string, unknown>)[k];
+    if (v === undefined) continue;
+    if (typeof v !== 'string') throw new HttpError(400, `"${k}" must be a string`);
+    out[k] = v;
+  }
+  return out;
+}
+async function readIds(req: IncomingMessage, field: string): Promise<{ ids: string[]; body: Record<string, unknown> }> {
+  const body = (await readJson(req)) as Record<string, unknown>;
+  const ids = body?.[field];
+  if (!isArrayOf<string>(ids, isString)) throw new HttpError(400, `Expected { ${field}: string[] }`);
+  return { ids, body };
+}
 
 /**
  * JSON API under /api. Returns false for requests it does not handle (anything outside /api),
@@ -80,16 +115,58 @@ export function createApiHandler({ store, backupsDir }: ApiOptions) {
         return send(res, 200, { ok: true });
       }
       if (id === 'import' && method === 'POST') {
-        const body = (await readJson(req)) as { hands?: unknown; batch?: Omit<ImportBatch, 'id' | 'added' | 'duplicates'> };
+        const body = (await readJson(req)) as {
+          hands?: unknown;
+          batch?: Omit<ImportBatch, 'id' | 'added' | 'duplicates'>;
+          target?: unknown;
+        };
         if (!isArrayOf<Hand>(body.hands, isHand) || typeof body.batch?.importedAt !== 'string')
-          throw new HttpError(400, 'Expected { hands: Hand[], batch: { importedAt, sources, failures } }');
-        return send(res, 200, store.importHands(body.hands, body.batch));
+          throw new HttpError(400, 'Expected { hands: Hand[], batch: { importedAt, sources, failures }, target? }');
+        if (body.target !== undefined && !isImportTarget(body.target))
+          throw new HttpError(400, 'target must be { matchId } or { newMatch }');
+        return send(res, 200, store.importHands(body.hands, body.batch, body.target));
+      }
+      if (id === 'delete' && method === 'POST') {
+        const { ids } = await readIds(req, 'ids');
+        return send(res, 200, { deleted: store.deleteHands(ids) });
       }
       if (id && !sub && method === 'GET') {
         const hand = store.getHand(id);
         return hand ? send(res, 200, hand) : send(res, 404, { error: `Hand ${id} not found` });
       }
+      if (id && !sub && method === 'PATCH') {
+        const body = await readJson(req);
+        const tags = (body as { tags?: unknown }).tags;
+        if (tags !== undefined && !isArrayOf<string>(tags, isString)) throw new HttpError(400, '"tags" must be a string array');
+        return send(res, 200, store.updateHand(id, { ...stringFields(body, ['notes']), ...(tags ? { tags } : {}) }));
+      }
+      if (id && !sub && method === 'DELETE') return send(res, 200, { deleted: store.deleteHands([id]) });
       if (id && sub === 'neighbors' && method === 'GET') return send(res, 200, store.neighbors(id));
+    }
+
+    if (resource === 'matches') {
+      if (!id && method === 'GET') return send(res, 200, store.listMatches());
+      if (!id && method === 'POST') {
+        const { ids, body } = await readIds(req, 'handIds');
+        const { name } = stringFields(body, ['name']);
+        return send(res, 200, store.createMatch(name ?? '', ids));
+      }
+      if (id && !sub && method === 'GET') {
+        const m = store.getMatch(id);
+        return m ? send(res, 200, m) : send(res, 404, { error: `Match ${id} not found` });
+      }
+      if (id && !sub && method === 'PATCH')
+        return send(res, 200, store.updateMatch(id, stringFields(await readJson(req), ['name', 'notes', 'payouts'])));
+      if (id && !sub && method === 'DELETE') return send(res, 200, { deletedHands: store.deleteMatch(id) });
+      if (id && sub === 'hands' && method === 'POST') {
+        const { ids } = await readIds(req, 'handIds');
+        return send(res, 200, { moved: store.moveHands(ids, id) });
+      }
+      if (id && sub === 'merge' && method === 'POST') {
+        const { into } = stringFields(await readJson(req), ['into']);
+        if (!into) throw new HttpError(400, 'Expected { into: matchId }');
+        return send(res, 200, store.mergeMatch(id, into));
+      }
     }
 
     if (resource === 'import-batches' && method === 'GET') {
@@ -123,7 +200,8 @@ export function createApiHandler({ store, backupsDir }: ApiOptions) {
       if (mode !== 'merge' && mode !== 'replace') throw new HttpError(400, 'mode must be "merge" or "replace"');
       const body = await readJson(req);
       if (!isLibraryBackup(body)) throw new HttpError(400, 'Not a Nutsight backup file (kind "nutsight-backup", version 1)');
-      if (!body.hands.every(isHand) || !body.charts.every(isChart)) throw new HttpError(400, 'Backup contains invalid records');
+      if (!body.hands.every(isHand) || !body.charts.every(isChart) || !(body.matches ?? []).every(isMatchRecord))
+        throw new HttpError(400, 'Backup contains invalid records');
       // Keep a copy of the current state before overwriting anything.
       if (mode === 'replace' && (store.counts().hands || store.counts().charts)) createSnapshot(store, backupsDir, 'manual');
       return send(res, 200, store.restore(body, mode));
@@ -140,7 +218,7 @@ export function createApiHandler({ store, backupsDir }: ApiOptions) {
     try {
       await route(req, res, url);
     } catch (e) {
-      const status = e instanceof HttpError ? e.status : 500;
+      const status = e instanceof HttpError || e instanceof StoreError ? e.status : 500;
       if (status === 500) console.error(e);
       if (!res.headersSent) send(res, status, { error: (e as Error).message });
       else res.end();

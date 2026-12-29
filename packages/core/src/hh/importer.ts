@@ -1,8 +1,9 @@
 import { buildHand, validateHand } from './derive';
+import { convertPhhHand, looksLikePhh, splitPhh } from './phh';
 import { detectDialect, parseStarsLikeHand, splitStarsLike } from './starsLike';
 import { type Hand, ohhHandSchema } from './types';
 
-export type DetectedFormat = 'pokerstars' | 'ggpoker' | 'ohh' | 'study-json' | 'unknown';
+export type DetectedFormat = 'pokerstars' | 'ggpoker' | 'ohh' | 'phh' | 'study-json' | 'unknown';
 
 export interface ImportFailure {
   /** Index of the hand within the file, or -1 for file-level errors. */
@@ -25,6 +26,8 @@ export interface ImportOptions {
 
 export function detectFormat(text: string): DetectedFormat {
   const trimmed = text.replace(/^\uFEFF/, '').trimStart();
+  // Before the JSON check: `.phhs` files start with a `[1]` table header.
+  if (looksLikePhh(trimmed)) return 'phh';
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     // Cheap sniffing; full validation happens during import.
     if (/"ohh"\s*:/.test(trimmed.slice(0, 2000)) || /"spec_version"\s*:/.test(trimmed.slice(0, 5000))) return 'ohh';
@@ -106,6 +109,37 @@ export function importStarsLikeText(text: string, opts: ImportOptions = {}): Imp
   return result;
 }
 
+/** Imports a `.phh` (one hand) or `.phhs` (numbered tables, many hands) TOML document. */
+export function importPhhText(text: string, opts: ImportOptions = {}): ImportResult {
+  const result: ImportResult = { format: 'phh', hands: [], failures: [] };
+  let entries: ReturnType<typeof splitPhh>;
+  try {
+    entries = splitPhh(text);
+  } catch (e) {
+    result.failures.push({ index: -1, message: `Invalid PHH/TOML: ${(e as Error).message}` });
+    return result;
+  }
+  const single = entries.length === 1 && entries[0]!.key === undefined;
+  entries.forEach(({ key, record }, index) => {
+    try {
+      result.hands.push(
+        convertPhhHand(record, {
+          importedAt: opts.importedAt,
+          keepRawText: opts.keepRawText,
+          ...(single ? { rawText: text } : {}),
+        }),
+      );
+    } catch (e) {
+      result.failures.push({
+        index,
+        gameNumber: record.hand !== undefined ? String(record.hand) : key,
+        message: (e as Error).message,
+      });
+    }
+  });
+  return result;
+}
+
 /** Imports any supported hand-history text (auto-detected). */
 export function importHandHistoryText(text: string, opts: ImportOptions = {}): ImportResult {
   const format = detectFormat(text);
@@ -115,6 +149,8 @@ export function importHandHistoryText(text: string, opts: ImportOptions = {}): I
       return importStarsLikeText(text, opts);
     case 'ohh':
       return importOhhText(text, opts);
+    case 'phh':
+      return importPhhText(text, opts);
     default:
       return {
         format,
@@ -125,7 +161,7 @@ export function importHandHistoryText(text: string, opts: ImportOptions = {}): I
             message:
               format === 'study-json'
                 ? 'This is a study-data file (charts/quizzes); import it from the Ranges page.'
-                : 'Unrecognized format. Supported: PokerStars / GGPoker text, Open Hand History (.ohh / JSON).',
+                : 'Unrecognized format. Supported: PokerStars / GGPoker text, Open Hand History (.ohh / JSON), Poker Hand History (.phh / .phhs).',
           },
         ],
       };

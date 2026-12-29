@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createApiHandler } from './api';
-import { autoSnapshot } from './snapshots';
+import { autoSnapshot, createSnapshot } from './snapshots';
 import { createStaticHandler } from './static';
 import { LibraryStore } from './store';
 
@@ -27,7 +27,12 @@ const { values } = parseArgs({
 const port = Number(values.port);
 const dataDir = resolve(values['data-dir']);
 const backupsDir = join(dataDir, 'backups');
-const store = new LibraryStore(join(dataDir, 'nutsight.db'));
+const store = new LibraryStore(join(dataDir, 'nutsight.db'), {
+  beforeMigrate: (s, from) => {
+    const snap = createSnapshot(s, backupsDir, 'manual');
+    console.log(`[nutsight] upgrading database from schema ${from}; copy saved as ${join(backupsDir, snap.name)}`);
+  },
+});
 
 try {
   const snap = autoSnapshot(store, backupsDir);

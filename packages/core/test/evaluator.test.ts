@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HandCategory, describeHand, evaluate, handCategory, parseCards } from '../src';
+import { HandCategory, bestFive, describeHand, evaluate, handCategory, parseCards } from '../src';
 
 const ev = (s: string) => evaluate(parseCards(s));
 
@@ -59,5 +59,15 @@ describe('evaluator', () => {
     expect(describeHand(ev('KcKdKh7s7d'))).toBe('Full House (K over 7)');
     expect(describeHand(ev('Ac2d3h4s5d'))).toBe('Straight (5 high)');
     expect(describeHand(ev('AcAdKhQsJd'))).toBe('One Pair (A, kickers KQJ)');
+  });
+
+  it('finds the five cards that make the best hand', () => {
+    const cards = parseCards('7h6h Jc3d5c4hJh');
+    const best = bestFive(cards);
+    expect(best.value).toBe(ev('7h6h Jc3d5c4hJh'));
+    expect(best.indices.map((i) => cards[i])).toEqual(parseCards('7h6h3d5c4h'));
+    // Board plays: both hole cards unused
+    expect(bestFive(parseCards('2c3d AhKhQhJhTh')).indices).toEqual([2, 3, 4, 5, 6]);
+    expect(bestFive(parseCards('AcKdQhJsTd')).indices).toEqual([0, 1, 2, 3, 4]);
   });
 });

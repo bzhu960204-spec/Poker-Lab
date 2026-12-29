@@ -32,6 +32,7 @@
 | 主题 | 结论 | 对设计的影响 |
 |---|---|---|
 | 手牌历史标准 | 没有被各平台普遍采用的标准。**Open Hand History (OHH)**（[hh-specs.handhistory.org](https://hh-specs.handhistory.org/)）是唯一公开的 JSON 规范，但原生支持它的平台很少 | 内部模型**以 OHH 为基础**；PokerStars 和 GG 的文本都转成 OHH，也支持导入和导出 OHH JSON |
+| PHH 格式 | **Poker Hand History (PHH)**（[phh.readthedocs.io](https://phh.readthedocs.io/)）是多伦多大学提出的 TOML 格式，学术和开源数据集（[uoftcprg/phh-dataset](https://github.com/uoftcprg/phh-dataset)，含 WSOP 名局、Pluribus 对局及大量匿名线上牌局）都用它；单手 `.phh`，多手 `.phhs` | 只导入、转换成 OHH；用 `smol-toml` 解析 TOML；只支持德州（`NT` / `FT`） |
 | PokerStars HH | 文本格式，多年稳定。结构依次是：Header、Table、Seat、Blinds、`*** HOLE CARDS ***`、各街、`*** SUMMARY ***` | 用逐行状态机解析 |
 | GGPoker HH | 和 PokerStars 类似（`Poker Hand #HD…` / `#TM…`）。对手名是哈希，Hero 显示为 `Hero`；有 Rake、Jackpot / Cash Drop、Run-it-twice、保险等额外行；通过 PokerCraft 导出 | 单独写一个解析器，与 PokerStars 共用基类；**需要真实样本**才能开发 |
 | 开源 HH 解析器 | 没有维护良好的 TypeScript 版 PokerStars/GG 解析器（现有的不是过期就是只支持 Bovada） | 自己实现 |
@@ -82,7 +83,7 @@
 │ eval/       7-card evaluator                                          │
 │ range/      range parser/serializer, weighted ranges, chart model     │
 │ equity/     hand-vs-hand / range-vs-range (enum + Monte Carlo)        │
-│ hh/         model (OHH-based), parsers: pokerstars, ggpoker, ohh      │
+│ hh/         model (OHH-based), parsers: pokerstars, ggpoker, ohh, phh │
 │ replay/     hand state machine (pot, stacks, positions per action)    │
 │ stats/      HUD stat engine                                           │
 │ icm/        Malmuth-Harville ICM                                      │
@@ -104,7 +105,7 @@ Texas Poker/
 ├─ packages/
 │  └─ core/
 │     ├─ src/<modules above>
-│     └─ test/fixtures/hh/     # real HH samples (pokerstars/, ggpoker/)
+│     └─ test/fixtures/hh/     # HH samples (pokerstars/, ggpoker/, phh/)
 ├─ apps/
 │  ├─ server/                  # local API + SQLite store + snapshots
 │  └─ web/
@@ -132,7 +133,7 @@ interface Hand {
   id: string;                    // `${site}:${game_number}`
   ohh: OhhHand;                  // spec-compliant object
   ext: {
-    sourceFormat: 'pokerstars' | 'ggpoker' | 'ohh' | 'manual';
+    sourceFormat: 'pokerstars' | 'ggpoker' | 'ohh' | 'phh' | 'manual';
     rawText?: string;            // original text, for debugging/re-parse
     importedAt: string;
     tags: string[];
@@ -195,22 +196,30 @@ interface ChartContext {
 
 | 表 | 主键 | 单独成列 / 索引 | 说明 |
 |---|---|---|---|
-| `hands` | `id` | `start_date_utc`, `site_name`, `imported_at` | `data` 为不含原始文本的 `Hand`；原始文本单独存在 `raw_text` 列，列出手牌时不读取 |
+| `hands` | `id` | `start_date_utc`, `site_name`, `imported_at`, `match_id` | `data` 为不含原始文本和比赛 id 的 `Hand`；原始文本单独存在 `raw_text` 列，列出手牌时不读取；读出时 `match_id` 放回 `ext.matchId` |
+| `matches` | `id`（随机 12 位 hex） | `name`, `updated_at` | `data` 为 `MatchRecord`（名称、备注、ICM 奖金、自动分组键 `keys`）。每场比赛至少有一手牌，变空的比赛会被自动删除 |
 | `charts` | `id` | `name`, `library`, `updated_at` | `data` 为 `RangeChart` |
-| `import_batches` | 自增 `id` | `imported_at`（唯一） | 导入日志、失败条目 |
+| `import_batches` | 自增 `id` | `imported_at`（唯一） | 导入日志、失败条目，以及新手牌进入了哪些比赛 |
+
+表结构版本 2（`matches` 表和 `hands.match_id` 列）。从版本 1 升级时，先用 `beforeMigrate` 回调做一份快照（`npm start` / 开发服务器会存为 manual 快照），再按自动分组规则把已有手牌分配到比赛。
 
 界面偏好（BB/金额单位、偏离阈值）仍放在浏览器 localStorage。
 
-**API**（`/api`，只监听 127.0.0.1）：`GET /info`、`GET|DELETE /hands`、`POST /hands/import`（服务端按 id 去重并记录导入批次）、`GET /hands/:id`、`GET /hands/:id/neighbors`、`GET /import-batches`、`GET|PUT /charts`、`DELETE /charts/:id`、`GET /backup`、`POST /restore?mode=merge|replace`、`POST /snapshots`。
+**API**（`/api`，只监听 127.0.0.1）：
 
-**前端数据层**：`useApi(key, fetcher, tags)` 是一个小型查询缓存。写入后按标签（`hands` / `charts` / `batches`）失效并重新获取；窗口重新获得焦点时也会刷新，以便看到其他标签页的修改。服务暂时连不上时，页面会显示提示并自动重试。
+- 手牌：`GET|DELETE /hands`、`POST /hands/import`（服务端按 id 去重，新手牌按 `target` 放入比赛——`{ matchId }`、`{ newMatch: 名称 }`，或不传则自动分组——并记录导入批次）、`GET|PATCH|DELETE /hands/:id`（PATCH 可改 `tags`、`notes`）、`POST /hands/delete { ids }`、`GET /hands/:id/neighbors`。
+- 比赛：`GET /matches`、`POST /matches { name, handIds }`（用这些手牌新建比赛，即拆分）、`GET|PATCH|DELETE /matches/:id`（PATCH 可改 `name`、`notes`、`payouts`；DELETE 连同手牌一起删除）、`POST /matches/:id/hands { handIds }`（移入）、`POST /matches/:id/merge { into }`。
+- 其他：`GET /info`、`GET /import-batches`、`GET|PUT /charts`、`DELETE /charts/:id`、`GET /backup`、`POST /restore?mode=merge|replace`、`POST /snapshots`。
+
+**前端数据层**：`useApi(key, fetcher, tags)` 是一个小型查询缓存。写入后按标签（`hands` / `charts` / `batches` / `matches`）失效并重新获取；比赛记录在 `hands` 失效时也会重新获取。窗口重新获得焦点时也会刷新，以便看到其他标签页的修改。服务暂时连不上时，页面会显示提示并自动重试。
 
 **备份**：
 
 - **快照**：`VACUUM INTO` 生成完整的数据库副本，存到 `~/Nutsight/backups/`。启动时如果距上次快照超过 24 小时，就自动生成一份，最多保留 10 份；“replace” 恢复前也会先做一份；也可以手动生成。
-- **JSON 备份**：`kind: "nutsight-backup"`，包含全部手牌（含原始文本）、范围图和导入日志，可以下载，也可以恢复：
-  - merge：缺少的手牌和日志会补上；范围图只在缺少或更新时写入。
+- **JSON 备份**：`kind: "nutsight-backup"`，包含全部手牌（含原始文本和所属比赛）、比赛、范围图和导入日志，可以下载，也可以恢复：
+  - merge：缺少的手牌、比赛和日志会补上（已有手牌保留原来的比赛）；范围图只在缺少或更新时写入。
   - replace：先清空，再导入。
+  - 旧备份没有 `matches` 时，手牌按自动分组规则放入比赛。
 - 手牌也可以单独导出为 OHH 格式。
 
 **运行方式**：
@@ -230,8 +239,9 @@ interface ChartContext {
 
 ### 6.1 导入（Import）
 
-- **入口**：拖拽 `.txt` / `.json` 文件或文件夹，或者粘贴文本。
+- **入口**：拖拽 `.txt` / `.json` / `.ohh` / `.phh` / `.phhs` 文件或文件夹，或者粘贴文本。
 - **格式识别**：按首行特征判断：
+  - 含 `variant = "…"` 和 `actions = …` 两行的 TOML → PHH（最先判断，因为 `.phhs` 以 `[1]` 开头，会被误认成 JSON 数组）
   - `PokerStars Hand #` → PokerStars
   - `Poker Hand #` → GG
   - JSON 中包含 `ohh` 键 → OHH
@@ -271,10 +281,31 @@ interface ChartContext {
 
   不满足的不会拒绝导入，而是写进 `ext.warnings`，并在详情页显示。
 
+**PHH 导入约定**（`packages/core/src/hh/phh.ts`）：
+
+- **文件**：`.phh` 是一手牌；`.phhs` 是多手牌，每手放在 `[1]`、`[2]`…… TOML 表里。每手单独转换，失败的手牌记入失败列表，不影响其他手牌。
+- **玩法**：只支持 `NT`（无限注德州，`bet_type = NL`）和 `FT`（限注德州，`FL`）。其他玩法（PLO、短牌、Stud、Draw 等）和多公共牌（`starting_board_count > 1`）报错。
+- **玩家与座位**：PHH 按位置排列玩家（p1 = SB … pN = BTN），player id 取 1…N。有 `seats` 就用它，否则座位依次编为 1…N；按钮在 pN 的座位；`table_size = max(seat_count, 人数, 最大座位号)`。名字取 `players`，缺省时为 `p1`、`p2`……
+- **单挑**：按规范，`antes` 和 `blinds_or_straddles` 在单挑时要倒过来分配：p1 是 BB，p2 是按钮兼 SB。
+- **强制下注**：PHH 不写这些动作，由转换器补上：先 `Post Ante`，再 `Post SB`、`Post BB`，第 3 位以后的非零值记为 `Straddle`。筹码不够时只投入剩余筹码，并标记 all-in。
+- **动作换算**：`cbr X` 是本街"下注/加注到 X"，换算成 OHH 的 `amount = X − 本街已投入`；翻前或本街已有人下注时记为 `Raise`，否则记为 `Bet`。`cc` 根据是否需要补筹码，分别记为 `Check` 或 `Call`（不够时只跟到 all-in）。`d db` 依次开始 Flop / Turn / River。
+- **底牌和亮牌**：`d dh` 中完全已知的底牌记为 `Dealt Cards`，`????` 不记录。`sm` 统一移到 `Showdown` 轮：带牌记为 `Shows Cards`（`-` 表示与发到的底牌相同），不带牌记为 `Mucks Cards`，表示放弃底池；`sm ????` 既不算亮牌也不算弃牌。
+- **底池和赢家**：先按各玩家的实际投入（扣除未跟注退回）分出主池和边池，再按以下顺序确定赢家：
+  1. 有 `winnings` 时直接使用。各边池从最后一个开始分配，多出的部分记为主池的 `rake`。
+  2. 否则，如果有 `finishing_stacks` 且所有起始筹码已知，用"结束筹码 − 起始筹码 + 投入"算出每人赢取。
+  3. 否则自己判定：一个池只有一人有资格时直接归他；有多人时，在公共牌发满 5 张、所有有资格者的底牌都已知的情况下用牌力评估器比较。平分时按最小单位（整数筹码或 0.01）分配，零头给按钮后最靠前的玩家。无法判定时写入警告。
+- **未知起始筹码**（`inf`）：取所有已知筹码中的最大值（没有已知值时取 100BB），且不小于该玩家的实际投入，同时写入警告。
+- **标识与去重**：PHH 不保证手牌编号唯一（比如 Pluribus 每个场次都从 0 开始编号），所以 `game_number = "<hand>-<内容哈希>"`（没有 `hand` 字段时只用哈希）。`site_name` 取 `venue`，缺省为 `PHH`。重复导入同一手牌会得到相同 id，从而被去重。
+- **元数据**：时间由 `year/month/day/time` 组成，有 `time_zone`（IANA 时区）或常见时区缩写时换算成 UTC，否则按 UTC 处理；没有日期时用导入时间。`table` 或 `event` 记为桌名。有 `level`，或者 `event` 看起来像锦标赛（如 WSOP、`Event #`）时，标记为锦标赛，并把 `event` 记为比赛名称。
+- **Hero**：PHH 没有 Hero 的概念，所以 `hero_player_id = null`，依赖 Hero 的统计不会计算这些手牌，但回放和手牌列表可以正常使用。
+- **原始文本**：单手文件保存原文；`.phhs` 中的每手牌用 TOML 重新序列化后保存。
+
 ### 6.2 手牌列表与筛选（Hands）
 
-- 表格列：日期、站点、级别或比赛、位置、手牌、翻前场景、净盈亏（BB）、标签、是否有偏离标记。
-- 筛选条件：日期、站点、cash/mtt、位置、起手牌（可以在 13×13 网格上点选）、场景、盈亏区间、标签、"有偏离"。
+- 表格列：收藏（☆/★，点击切换）、日期、站点、级别或比赛、所属比赛（链接到比赛页）、位置、手牌、翻前场景、净盈亏（BB）、标签、是否有偏离标记。
+- 默认只显示"我的手牌"（有 Hero 的手牌）；没有 Hero 的手牌（如 PHH 公开比赛记录）去 Matches 浏览，取消勾选 "Only my hands" 也可以在这里显示。盈亏汇总和 BB/100 只按有 Hero 的手牌计算。
+- 筛选条件：搜索（玩家名、手牌号、桌名、比赛名、备注）、日期、站点、cash/mtt、比赛、位置、起手牌（可以在 13×13 网格上点选）、场景、盈亏区间、收藏、标签、"有偏离"。筛选条件和页码都保存在 URL 中（`/hands?q=Ivey&starred=1&page=2`），从手牌详情返回时保持不变，也可以直接分享链接。
+- 手牌详情页：收藏、备注（可被搜索）、所属比赛链接、删除该手。
 - 汇总：盈利曲线（含 all-in EV 调整线；all-in EV 依赖 §6.4 的权益计算）。
 
 ### 6.3 回放器（Replayer）
@@ -294,8 +325,33 @@ interface ChartContext {
 - 每步带有结构化的 `event`，由 UI 按当前单位（BB/货币）渲染文字。
 - 每步还附带 `next`：下一个下注决策的跟注额、底池赔率、SPR，供侧栏显示。侧栏中的 MDF 按 `1 − toCall / pot` 计算，面对加注时只是近似值。
 - 牌桌布局：Hero 固定在底部；`table_size` 个座位均匀分布在椭圆上，空座不显示。
-- 可见性：对手底牌默认背面朝上，摊牌时才翻开；勾选 "Reveal known cards" 后，会提前显示本手中最终亮出过的牌。
-- 快捷键：← → 单步，Space 播放/暂停，Home/End 跳到开头/结尾，PgUp/PgDn 切换上一手/下一手（按时间顺序）。
+- 可见性：对手底牌默认背面朝上，摊牌时才翻开；勾选 "Reveal known cards" 后，会提前显示本手中最终亮出过的牌。没有 Hero 的手牌（如 PHH 公开记录）默认勾选；两种情况分别记住用户的选择。
+- 快捷键：← → 单步，Space 播放/暂停，Home/End 跳到开头/结尾，PgUp/PgDn 切换上一手/下一手（按时间顺序；比赛模式下在比赛内切换）。
+- 牌桌显示：每位可见底牌的玩家显示当前牌型；至少两名未弃牌玩家底牌可见且公共牌未发完时，显示各自的全下权益（翻前用固定种子的蒙特卡洛，结果缓存）。结算步骤高亮赢家用到的五张牌。
+
+### 6.3.1 比赛（Matches）
+
+把属于同一场比赛的手牌串起来，从第一手连续看到最后一手。**手牌属于哪场比赛**存储在数据库中（`matches` 表 + `hands.match_id`），因此比赛可以改名、写备注、合并、拆分和删除；比赛的**统计数据**（筹码、淘汰、关键手等）仍由前端根据手牌实时推导（`packages/core/src/match` 的 `buildMatches(hands, records)`），不会和手牌数据不一致。
+
+- **自动分组规则**（`matchGroupKey` / `groupHands`，导入时由服务端的 `planMatches` 使用）：
+  - 有 `tournament_number` 的锦标赛：`站点 + 比赛编号`。
+  - PHH：`站点 + 赛事名（event）或桌名`；两者都没有时（如 Pluribus），同一次导入的手牌为一组，名称为 `站点 import 本地时间`。
+  - 其他（现金局）：`站点 + 桌名`，相邻两手间隔超过 30 分钟就拆成新的一场。
+  - 新导入的手牌如果和已有比赛的分组键相同，会加入该比赛（现金局还要求时间在 30 分钟间隔内），即使该比赛已改名；否则新建比赛。合并比赛后，目标比赛继承被合并比赛的分组键。
+  - 导入页可以改为“全部放入一个新比赛（自定义名称）”或“全部加入某个已有比赛”。已在库中的重复手牌会被跳过，保持原来的比赛。
+- **排序**：先按开始时间，时间相同（PHH 常常只有日期）时按手牌编号的数值（`game_number` 开头、后跟 `-` 或结尾的数字），所以 2 排在 10 前面。PHH 没有 `hand` 字段时 `game_number` 是内容哈希，不算手牌编号。
+- **固定座位**：PHH 没有 `seats` 时，导入器按位置编座位号，同一玩家每手的座位都不同。比赛中如果检测到座位不稳定，就把每手的顺时针座次合并成一个环，给每位玩家一个固定座位（最多 10 人）；回放时用 `applySeats` 改座位并保持按钮在同一玩家身上。某手的顺时针顺序和环冲突时，该手保持原座位，避免位置算错。
+- **推导数据**：每手开始时各玩家筹码（最后附加一项为最后一手结束后的筹码）；淘汰（锦标赛中筹码归零的玩家，以及该手赢得筹码的玩家）；关键手标签：`elimination`、`all-in`（全下且至少两人亮牌）、`big-pot`（底池 ≥ 40BB）、`showdown`。
+- **界面**：
+  - `/matches`：比赛列表（默认隐藏只有一手的组），可按名称、站点、玩家、备注搜索。
+  - `/matches/:id`：可改名；"Notes & manage" 中写备注、合并到另一场比赛、删除比赛（连同手牌）；筹码走势图（点击跳到该手回放）、淘汰时间线、关键手列表、全部手牌表。手牌表可勾选多手，移到另一场或新比赛（拆分），或删除。
+  - 回放器比赛模式（`/replayer/:id?m=<比赛 id>`）：显示比赛名、第几手 / 共几手、盲注和人数；上一手/下一手限于本场；可选只看"见过翻牌的手"或"关键手"；开启"自动下一手"后，一手播完会自动进入下一手继续播放。
+  - 普通回放时，如果这手属于一场多手的比赛，会显示"Watch as match"入口。
+- **全下复盘**（`packages/core/src/match/allin.ts` 的 `reviewAllIns`）：检查每个全下决策，包括全下（shove），以及面对全下、或跟注就会全下时的跟注 / 弃牌。分两种独立的评价：
+  - **Nash（决策质量）**：只用于"弃牌到小盲、单挑、有效筹码 ≤ 25BB"的局面。小盲全下对照 Nash 全下频率，大盲跟注 / 弃牌对照 Nash 跟注频率。按"该做的那个动作"的频率评级：≥ 90% 为 Good，≤ 10% 为 Mistake，其余为 Close。所有前注平摊给两名玩家，作为单挑模型的每人前注。解按有效筹码（0.5BB 精度）和前注缓存。
+  - **vs actual（事后结果）**：用真实底牌算跟注者对实际参与底池的对手的权益，和所需权益比较（跟注者跟不上的那部分下注不计入底池），给出 Right / Close（差距 < 2%）/ Wrong。这只说明对着对手的真实手牌是否赚钱，不代表决策好坏，因为做决定时看不到对手的牌。
+  - **ICM**：锦标赛中，如果用户在比赛页填写了奖金（按名次，支持 `1.2M 800k`、`50 30 20`、`1,000,000; 600,000` 等写法，随比赛保存在数据库中），就用该手开始时本桌各玩家的筹码，计算行动者对主要对手的泡沫因子（bubble factor），把所需权益换算为 ICM 所需权益。只知道本桌筹码，所以最适合决赛桌。
+  - **界面**：比赛页的 "All-in decisions" 表（可只看 Nash Mistake 和 Wrong；全下手超过 40 手时点击后才计算），点击跳到回放器中对应的那一步（`&step=`）；回放器侧栏的 "All-in check" 列出本手的全下决策，当前步骤高亮。
 
 ### 6.4 权益计算（Equity）
 
@@ -529,7 +585,7 @@ interface ChartContext {
 |---|---|---|---|
 | M0 | 工程脚手架 ✅ | monorepo、Vite+React、Tailwind、Vitest、ESLint、`git init` | `npm run dev` / `npm test` 都能跑通 |
 | M1 | Core 基础 ✅ | cards/combos/handClass、7 张牌评估器、范围文本解析器、范围编辑页 | 牌型计数测试通过；评估器实测约 9.7M evals/s |
-| M2 | HH 导入 ✅ | OHH 模型与 Zod、PokerStars 解析器、GG 解析器、Dexie 存储、导入页、手牌列表、单手详情页 | 构造样例全部解析成功，不变量检查通过（等真实样本补充验证） |
+| M2 | HH 导入 ✅ | OHH 模型与 Zod、PokerStars 解析器、GG 解析器、PHH（`.phh` / `.phhs`）导入、Dexie 存储、导入页、手牌列表、单手详情页 | 构造样例全部解析成功，不变量检查通过（等真实样本补充验证） |
 | M3 | 回放器 ✅ | replay 状态机（`buildReplay`）+ 椭圆牌桌 UI + 播放控制/快捷键/动作日志/决策面板 | 每一步筹码守恒，结束筹码 = 起始 + 净盈亏；能回放边池和 run-it-twice 的手牌 |
 | M4 | 范围图 ✅ | 多动作网格查看/编辑器（画笔、撤销/重做）、图库目录与搜索、学习数据 JSON 导入/导出、Schema + 示例 + AI Prompt（`docs/import-formats/`） | 示例库导入无警告；导入→导出→再导入结果一致 |
 | M5 | 权益计算 ✅ | `createEquityCalc`（精确枚举 / 带种子的蒙特卡洛，可分步运行）、Worker、权益页（最多 6 人、从范围图填充、牌面选择器、169×169 热力图）、回放器 "Equity ↗" 跳转、`npm run gen:preflop` 矩阵生成脚本 | AA vs 随机手牌 ≈ 85.2%、AA vs KK ≈ 82%，精确与蒙特卡洛在 4σ 内一致；精确枚举约 22M 次评估/秒 |

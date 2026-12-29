@@ -7,8 +7,8 @@ import { ServerUnreachableError } from '../api';
  * a mutation, or when the window regains focus (to pick up changes from other tabs).
  */
 
-export type DataTag = 'hands' | 'charts' | 'batches';
-const ALL_TAGS: DataTag[] = ['hands', 'charts', 'batches'];
+export type DataTag = 'hands' | 'charts' | 'batches' | 'matches';
+const ALL_TAGS: DataTag[] = ['hands', 'charts', 'batches', 'matches'];
 
 interface Entry {
   data?: unknown;
@@ -21,7 +21,7 @@ interface Entry {
 
 const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
-const revisions: Record<DataTag, number> = { hands: 0, charts: 0, batches: 0 };
+const revisions: Record<DataTag, number> = { hands: 0, charts: 0, batches: 0, matches: 0 };
 let unreachable: string | undefined;
 
 const notify = () => listeners.forEach((l) => l());

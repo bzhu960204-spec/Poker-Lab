@@ -23,6 +23,16 @@ npm run build
 
 Requires Node.js 22.13+ (uses the built-in `node:sqlite`).
 
+## Hand-history formats
+
+| Format | Files | Notes |
+| --- | --- | --- |
+| PokerStars / GGPoker text | `.txt` | No-Limit Hold'em, cash and tournaments; client language must be English |
+| Open Hand History | `.ohh`, `.json` | Also the export format |
+| Poker Hand History (PHH) | `.phh` (one hand), `.phhs` (many) | Hold'em only (`NT`/`FT`); no hero. Free datasets: [uoftcprg/phh-dataset](https://github.com/uoftcprg/phh-dataset) |
+
+Details (conversion rules, edge cases): [docs/design.md §6.1](docs/design.md).
+
 ## Data
 
 Hands, range charts and import logs live in one SQLite file, **`~/Nutsight/nutsight.db`**
