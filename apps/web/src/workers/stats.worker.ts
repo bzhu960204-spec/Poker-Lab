@@ -1,6 +1,21 @@
 /// <reference lib="webworker" />
-import { type Hand, type StatsReport, buildStatsReport } from '@nutsight/core';
-import { db } from '../db';
+import {
+  type DeviationSummary,
+  type Hand,
+  type RangeChart,
+  type StatsReport,
+  analyzeHand,
+  buildStatsReport,
+  createChartMatcher,
+  summarizeDeviations,
+} from '@nutsight/core';
+
+/** Hands come back oldest first, which is the order the results graph needs. */
+async function fetchJson<T>(path: string): Promise<T> {
+  const res = await fetch(path);
+  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
 
 export interface StatsFilters {
   site: string;
@@ -9,11 +24,17 @@ export interface StatsFilters {
   to: string;
 }
 
-export type StatsWorkerRequest = { id: number; filters: StatsFilters };
-export type StatsWorkerResponse = { id: number; report?: StatsReport; error?: string; elapsedMs: number };
+export type StatsWorkerRequest = { id: number; filters: StatsFilters; inaccuracyThreshold: number };
+export type StatsWorkerResponse = {
+  id: number;
+  report?: StatsReport;
+  deviations?: DeviationSummary;
+  error?: string;
+  elapsedMs: number;
+};
 
 self.onmessage = async (e: MessageEvent<StatsWorkerRequest>) => {
-  const { id, filters } = e.data;
+  const { id, filters, inaccuracyThreshold } = e.data;
   const t0 = performance.now();
   try {
     const pred = (h: Hand) => {
@@ -25,9 +46,12 @@ self.onmessage = async (e: MessageEvent<StatsWorkerRequest>) => {
       if (filters.to && day > filters.to) return false;
       return true;
     };
-    const hands = await db.hands.orderBy('ohh.start_date_utc').filter(pred).toArray();
+    const [all, charts] = await Promise.all([fetchJson<Hand[]>('/api/hands'), fetchJson<RangeChart[]>('/api/charts')]);
+    const hands = all.filter(pred);
     const report = buildStatsReport(hands, { allInEv: true });
-    (self as unknown as Worker).postMessage({ id, report, elapsedMs: performance.now() - t0 } satisfies StatsWorkerResponse);
+    const matcher = createChartMatcher(charts);
+    const deviations = summarizeDeviations(hands.map((h) => analyzeHand(h, matcher, { inaccuracyThreshold })));
+    (self as unknown as Worker).postMessage({ id, report, deviations, elapsedMs: performance.now() - t0 } satisfies StatsWorkerResponse);
   } catch (err) {
     (self as unknown as Worker).postMessage({ id, error: (err as Error).message, elapsedMs: performance.now() - t0 } satisfies StatsWorkerResponse);
   }

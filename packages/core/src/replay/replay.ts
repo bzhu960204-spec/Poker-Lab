@@ -59,6 +59,8 @@ export interface TableState {
   /** Player who acted in this step. */
   actorId?: number;
   actionType?: ActionType | 'Return';
+  /** OHH action_number of the action shown in this step. */
+  actionNumber?: number;
   /** Human readable description of the step (raw amounts). */
   description: string;
   event: ReplayEvent;
@@ -162,7 +164,12 @@ export function buildReplay(ohh: OhhHand, opts: { boards?: string[][] } = {}): T
   let street: ReplayStreet = 'Start';
 
   const totalPot = () => money(pot + seats.reduce((s, x) => s + x.committed, 0));
-  const snapshot = (event: ReplayEvent, actorId?: number, actionType?: TableState['actionType']) => {
+  const snapshot = (
+    event: ReplayEvent,
+    actorId?: number,
+    actionType?: TableState['actionType'],
+    actionNumber?: number,
+  ) => {
     steps.push({
       index: steps.length,
       street,
@@ -174,6 +181,7 @@ export function buildReplay(ohh: OhhHand, opts: { boards?: string[][] } = {}): T
       event,
       ...(actorId !== undefined ? { actorId } : {}),
       ...(actionType ? { actionType } : {}),
+      ...(actionNumber !== undefined ? { actionNumber } : {}),
     });
   };
   const collectBets = () => {
@@ -224,6 +232,7 @@ export function buildReplay(ohh: OhhHand, opts: { boards?: string[][] } = {}): T
         { kind: 'action', playerName: seat.name, verb, ...(shown ? { amount: shown } : {}), ...(allIn ? { allIn } : {}) },
         seat.playerId,
         a.action,
+        a.action_number,
       );
     }
 

@@ -4,5 +4,7 @@ coverage/
 *.log
 .DS_Store
 .vite/
+# run state written by start-dev.ps1 / start-prod.ps1
+.nutsight-*-state.json
 # local real hand histories may contain private data
 packages/core/test/fixtures/hh/real/

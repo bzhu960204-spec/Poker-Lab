@@ -7,7 +7,7 @@ import {
   pushFoldCharts,
   thresholdsFromSolutions,
 } from '@nutsight/core';
-import { db } from '../db';
+import { saveCharts } from '../lib/queries';
 import { StrategyGrid } from './StrategyGrid';
 import type { NashWorkerRequest, NashWorkerResponse } from '../workers/nash.worker';
 
@@ -60,7 +60,7 @@ export function PushFoldSection() {
   const saveCurrent = async () => {
     if (!solution) return;
     const charts = pushFoldCharts(solution);
-    await db.charts.bulkPut(charts);
+    await saveCharts(charts);
     setSaved(`Saved "${charts[0].name}" and "${charts[1].name}" to Ranges.`);
   };
 
@@ -72,7 +72,7 @@ export function PushFoldSection() {
       if (msg.type === 'batch') {
         setThresholds({ t: thresholdsFromSolutions(msg.solutions), ante: anteAtStart });
         if (saveToLibrary) {
-          await db.charts.bulkPut(msg.solutions.flatMap((s) => pushFoldCharts(s)));
+          await saveCharts(msg.solutions.flatMap((s) => pushFoldCharts(s)));
           setSaved(`Saved ${msg.solutions.length * 2} charts (1.5–20bb${anteAtStart ? `, ante ${anteAtStart}` : ''}) to Ranges → "Nash HU push/fold".`);
         }
         setBatch(undefined);

@@ -9,3 +9,5 @@ export * from './math';
 export * from './icm';
 export * from './nash';
 export * from './stats';
+export * from './analysis';
+export * from './library';

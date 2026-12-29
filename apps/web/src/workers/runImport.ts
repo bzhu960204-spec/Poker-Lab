@@ -1,8 +1,9 @@
-import type { Hand } from '@nutsight/core';
-import { db, type ImportBatch } from '../db';
+import type { Hand, ImportBatch } from '@nutsight/core';
+import { api } from '../api';
+import { invalidate } from '../lib/data';
 import type { ImportRequest, ImportResponse } from './import.worker';
 
-/** Parses sources in a worker, stores new hands (deduplicated by id) and logs the batch. */
+/** Parses sources in a worker, then stores them on the server (which skips known hands and logs the batch). */
 export async function runImport(sources: ImportRequest['sources']): Promise<ImportBatch> {
   const importedAt = new Date().toISOString();
   const worker = new Worker(new URL('./import.worker.ts', import.meta.url), { type: 'module' });
@@ -12,14 +13,8 @@ export async function runImport(sources: ImportRequest['sources']): Promise<Impo
     worker.postMessage({ sources, importedAt } satisfies ImportRequest);
   }).finally(() => worker.terminate());
 
-  const all: Hand[] = response.results.flatMap((r) => r.hands);
-  // Dedupe within the batch, then against the database.
-  const unique = [...new Map(all.map((h) => [h.id, h])).values()];
-  const existing = await db.hands.bulkGet(unique.map((h) => h.id));
-  const fresh = unique.filter((_, i) => !existing[i]);
-  await db.hands.bulkAdd(fresh);
-
-  const batch: ImportBatch = {
+  const hands: Hand[] = response.results.flatMap((r) => r.hands);
+  const batch = await api.importHands(hands, {
     importedAt,
     sources: response.results.map((r) => ({
       name: r.name,
@@ -27,10 +22,8 @@ export async function runImport(sources: ImportRequest['sources']): Promise<Impo
       hands: r.hands.length,
       failures: r.failures.length,
     })),
-    added: fresh.length,
-    duplicates: all.length - fresh.length,
     failures: response.results.flatMap((r) => r.failures.map((f) => ({ ...f, source: r.name }))),
-  };
-  batch.id = await db.importBatches.add(batch);
+  });
+  invalidate('hands', 'batches');
   return batch;
 }

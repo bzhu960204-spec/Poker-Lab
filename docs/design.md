@@ -52,13 +52,13 @@
 | UI | **Tailwind CSS v4**（以后按需引入 shadcn/ui） | 写起来快 |
 | 状态 | **Zustand** | 轻量 |
 | 路由 | **React Router** | — |
-| 本地存储 | **IndexedDB**（通过 **Dexie.js**） | 不需要后端，数据都留在本机；能存几万手牌 |
+| 本地存储 | **SQLite 文件**（Node 自带的 `node:sqlite`），由本地服务 `apps/server` 读写 | 数据是一个真实文件（`~/Nutsight/nutsight.db`），不受浏览器清理、换浏览器或换端口影响，复制即备份；服务只监听 127.0.0.1，数据仍只留在本机；无需编译原生依赖 |
 | 重计算 | **Web Worker**（通过 **Comlink**） | 权益计算和 Nash 求解不会卡住 UI |
 | 校验 | **Zod** + 导出的 **JSON Schema** | 导入时校验 JSON；JSON Schema 可以直接交给 AI 作为转换模板 |
 | 测试 | **Vitest**；E2E 测试后期用 Playwright | — |
 | 代码规范 | ESLint + Prettier | — |
 
-> 不需要后端服务。以后如果要做桌面版，可以用 Tauri 打包，代码不用改。
+> 只有一个本地服务（`apps/server`），负责数据库读写、快照，以及在生产模式下提供前端页面；所有计算仍在浏览器里完成。以后如果要做桌面版（Tauri），可以沿用同一个 SQLite 文件和表结构。（v0.2 初版用的是浏览器 IndexedDB，见决策记录 #6。）
 
 ---
 
@@ -67,10 +67,17 @@
 ```
 ┌────────────────────────── apps/web (React) ──────────────────────────┐
 │ Pages: Import │ Hands │ Replayer │ Ranges │ Equity │ Nash/ICM │ Stats │ Tools │
-│        └── Zustand stores ── Dexie (IndexedDB) ── Worker client (Comlink) │
-└───────────────────────────────────┬──────────────────────────────────┘
-                                    │ imports
-┌──────────────────────── packages/core (pure TS) ─────────────────────┐
+│        └── query cache (useApi) ── fetch /api ── Web Workers          │
+└──────────────┬────────────────────────────────────┬──────────────────┘
+               │ imports                            │ HTTP /api (127.0.0.1)
+               │                  ┌─────────── apps/server (Node) ──────────┐
+               │                  │ api.ts     JSON API                     │
+               │                  │ store.ts   SQLite (~/Nutsight/*.db)     │
+               │                  │ snapshots  backups/ (auto + manual)     │
+               │                  │ static.ts  serves apps/web/dist (prod)  │
+               │                  └─────────────────────┬───────────────────┘
+               │                                        │ imports (types)
+┌──────────────┴───────── packages/core (pure TS) ──────┴──────────────┐
 │ cards/      Card, Deck, combos (1326), hand classes (169)            │
 │ eval/       7-card evaluator                                          │
 │ range/      range parser/serializer, weighted ranges, chart model     │
@@ -81,6 +88,7 @@
 │ icm/        Malmuth-Harville ICM                                      │
 │ nash/       push/fold solver                                          │
 │ analysis/   hand-vs-chart deviation detection                         │
+│ library/    shared storage types (import batches, backups)            │
 │ math/       pot odds, MDF, alpha, SPR, bluff ratio                    │
 │ schema/     Zod schemas + JSON Schema export                          │
 └──────────────────────────────────────────────────────────────────────┘
@@ -98,6 +106,7 @@ Texas Poker/
 │     ├─ src/<modules above>
 │     └─ test/fixtures/hh/     # real HH samples (pokerstars/, ggpoker/)
 ├─ apps/
+│  ├─ server/                  # local API + SQLite store + snapshots
 │  └─ web/
 ├─ scripts/                    # offline generation (e.g. preflop equity matrix)
 ├─ package.json                # npm workspaces root
@@ -180,17 +189,40 @@ interface ChartContext {
 - 一个 `ChartLibrary` 是一组 `RangeChart`，加上可选的树形目录（`folders`）。
 - 文本范围（`"TT+, AKs:0.5"`）和 `cells` 可以互相转换。
 
-### 5.4 存储（Dexie 表）
+### 5.4 存储（SQLite）
 
-| 表 | 主键 | 索引 |
-|---|---|---|
-| `hands` | `id` | `ext.importedAt`, `ohh.start_date_utc`, `ohh.site_name`, `ext.heroPosition`, `ext.tags*`, `ext.preflopScenario` |
-| `charts` | `id` | `tags*`, `context.heroPosition` |
-| `players` | `site:name` | 统计缓存 |
-| `importBatches` | `id` | 导入日志、失败条目 |
-| `settings` | `key` | — |
+数据库文件默认是 `~/Nutsight/nutsight.db`（环境变量 `NUTSIGHT_DATA_DIR` 可改目录），WAL 模式。记录以 JSON 存储，只把排序和查找用到的字段单独成列；表结构版本记在 `PRAGMA user_version`。
 
-导出与备份：整个库可以导出成一个 JSON 文件；手牌也可以单独导出为 OHH 格式。
+| 表 | 主键 | 单独成列 / 索引 | 说明 |
+|---|---|---|---|
+| `hands` | `id` | `start_date_utc`, `site_name`, `imported_at` | `data` 为不含原始文本的 `Hand`；原始文本单独存在 `raw_text` 列，列出手牌时不读取 |
+| `charts` | `id` | `name`, `library`, `updated_at` | `data` 为 `RangeChart` |
+| `import_batches` | 自增 `id` | `imported_at`（唯一） | 导入日志、失败条目 |
+
+界面偏好（BB/金额单位、偏离阈值）仍放在浏览器 localStorage。
+
+**API**（`/api`，只监听 127.0.0.1）：`GET /info`、`GET|DELETE /hands`、`POST /hands/import`（服务端按 id 去重并记录导入批次）、`GET /hands/:id`、`GET /hands/:id/neighbors`、`GET /import-batches`、`GET|PUT /charts`、`DELETE /charts/:id`、`GET /backup`、`POST /restore?mode=merge|replace`、`POST /snapshots`。
+
+**前端数据层**：`useApi(key, fetcher, tags)` 是一个小型查询缓存。写入后按标签（`hands` / `charts` / `batches`）失效并重新获取；窗口重新获得焦点时也会刷新，以便看到其他标签页的修改。服务暂时连不上时，页面会显示提示并自动重试。
+
+**备份**：
+
+- **快照**：`VACUUM INTO` 生成完整的数据库副本，存到 `~/Nutsight/backups/`。启动时如果距上次快照超过 24 小时，就自动生成一份，最多保留 10 份；“replace” 恢复前也会先做一份；也可以手动生成。
+- **JSON 备份**：`kind: "nutsight-backup"`，包含全部手牌（含原始文本）、范围图和导入日志，可以下载，也可以恢复：
+  - merge：缺少的手牌和日志会补上；范围图只在缺少或更新时写入。
+  - replace：先清空，再导入。
+- 手牌也可以单独导出为 OHH 格式。
+
+**运行方式**：
+
+- 开发：Vite 插件随开发服务器启动 API 子进程（端口 = 网页端口 + 1000），转发 `/api`；`apps/server` 或 `packages/core` 改动后自动重启子进程。
+- 生产：`npm start` / `start-prod.cmd` 启动一个 Node 进程，同时提供 API 和 `apps/web/dist`。
+
+**旧数据迁移**：
+
+- 旧版本把数据存在浏览器 IndexedDB（`nutsight` 库）。在同一个网址第一次打开新版本时，会自动以 merge 方式迁移到数据库，并显示提示。
+- 迁移完成后，在 localStorage 记录 `nutsight.legacyMigratedAt`，避免重复迁移。
+- 浏览器里的副本会保留，直到用户在页面上手动删除。
 
 ---
 
@@ -336,6 +368,20 @@ interface ChartContext {
    - 加注尺度不同：单独标为 "sizing deviation"。
 4. 偏离标记会显示在手牌列表、回放器和统计报表中。
 5. 翻后 v1 只提供参考数据（权益、赔率、MDF），不做"对错"判断；以后接入求解器后再扩展。
+
+**实现约定（M9）**：
+
+- **按需计算，不落库**：范围图随时可能被编辑或重新导入，所以偏离结果在页面和 Stats Worker 中实时计算（`analysis/`：`heroPreflopSpots` → `createChartMatcher` → `analyzeHand`），不写入 `hands` 表。
+- **决策点**：Hero 在翻前的每一次决策都单独评估（例如先开池、再面对 3bet）。行动线 = Hero 决策前的所有非弃牌动作，记为 `POS:limp|call|raise|allin`（含 Hero 自己之前的动作；全下的加注记为 `allin`）。有 straddle / 额外盲注的手牌跳过。
+- **有效筹码**：Hero 筹码与决策时尚未弃牌的对手中最大筹码取小值（起始筹码，单位 BB）。
+- **匹配**：
+  - 必须一致：单挑与否（`tableSize = 2` 的图只匹配 2 人手牌，反之亦然）、Hero 位置、归一化后的行动线（去掉尺度后缀；首次加注前的 `call` 视为 `limp`）。单挑时按钮位记作 SB。
+  - 依次择优：游戏类型（cash 与 mtt/sng/spin 区分）→ 筹码距离（按比值，落在 `[min, max]` 区间内为 0）→ 前注差。筹码相差超过 1.5 倍的图不参与匹配。
+- **评级**：按 Hero 所用组合的策略（含组合级覆盖）取实际动作类别的频率：
+  - fold = 1 − 各动作之和；check = check + 剩余部分（可免费过牌时，隐含的 fold 即 check）；call 与 limp 合并；raise 与 allin 合并为"加注"类。
+  - 频率 = 0 → Error；< 阈值（默认 15%，可在 Stats 页调整，存于 localStorage）→ Inaccuracy；加注类频率 > 0 但没有尺度匹配的 key → Sizing；否则 OK。
+  - 尺度后缀 `2.5bb` / `2.5` 按"加注到"的 BB 数比较，`3x` 按"加注到 ÷ 所面对的下注"比较，相对误差 ≤ 15% 视为一致；无后缀或无法识别的后缀匹配任意尺度。
+- **显示**：手牌列表的 Chart 列与筛选（`/hands?deviation=error` 等可直接跳转）、手牌详情与回放器的 "Preflop vs chart" 面板（行动日志上带标记）、Stats 页的偏离率及按场景/位置的分布。
 
 ### 6.9 速算工具（Tools）
 
@@ -490,8 +536,9 @@ interface ChartContext {
 | M6 | 速算工具 + ICM ✅ | Tools 页（下注尺度、跟注决策/隐含赔率、补牌概率、SPR、组合数与阻挡）、ICM 计算器（精确算法 ≤16 人，更多人用蒙特卡洛）、泡沫因子矩阵、ICM 下跟注所需权益 | 公式测试通过；ICM 与逐一枚举名次顺序的暴力算法一致 |
 | M7 | Push/Fold Nash ✅ | 单挑推/弃求解器（虚拟对局迭代）、13×13 推/跟图、Nash 阈值图（1.5–20bb）、一键存入范围图库（76 张）、支持前注 | 10bb 时推 58.4% / 跟 37.4%，与常见的单挑 Nash 数值一致；可剥削度 < 0.001 BB |
 | M8 | HUD 统计 ✅ | 逐手统计提取 + 汇总（Hero、分位置、对手）、全下 EV 调整、Stats 页（筛选、结果曲线、HUD、位置表、可排序的对手表），在 Worker 中计算 | 用样例手牌构造的测试全部通过 |
-| M9 | 偏离检测 | 场景归一化、图表匹配、标记 | 在列表和回放器中正确显示 |
+| M9 | 偏离检测 ✅ | 翻前决策点归一化、图表匹配（位置/行动线/筹码深度/游戏类型）、Error/Inaccuracy/Sizing 评级；手牌列表列与筛选、手牌详情与回放器面板、Stats 偏离率 | 在列表和回放器中正确显示；构造用例测试通过 |
 | M10 | 增强（可选） | 多人 ICM push/fold、quiz 模式、翻后求解、Tauri 打包 | 待定 |
+| M11 | 本地持久化 ✅ | `apps/server`（SQLite 存储、JSON API、快照）、前端数据层替换 Dexie、旧 IndexedDB 数据自动迁移、Import 页 Database 区（位置、备份下载、恢复、快照）、开发/生产启动方式 | 重启后数据仍在；去重、备份→恢复往返、快照轮换有测试；端到端验证导入、迁移、恢复、生产模式 |
 
 每个里程碑完成后，我们一起验收，再进入下一个。
 
@@ -506,3 +553,4 @@ interface ChartContext {
 | 3 | 项目名称 | **Nutsight**，npm scope 为 `@nutsight/*` |
 | 4 | 金额单位 | 默认按 **BB** 显示，可切换为货币或筹码 |
 | 5 | 偏离阈值 | 频率 = 0 标为 Error；0 到 15% 之间标为 Inaccuracy；可在设置中调整 |
+| 6 | 数据持久化 | 从浏览器 IndexedDB 改为**本地服务 + SQLite 文件**（`~/Nutsight/nutsight.db`）。原因：浏览器数据和浏览器、端口绑定，清理网站数据就会丢失，也不方便备份。仍然不使用云端，数据只在本机。服务端是唯一数据源，不在浏览器里保留双份；旧的浏览器数据会在首次打开时迁移一次。 |

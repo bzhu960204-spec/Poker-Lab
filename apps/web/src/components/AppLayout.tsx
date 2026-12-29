@@ -1,5 +1,6 @@
 import { NavLink, Outlet } from 'react-router';
 import { NAV_ITEMS } from '../nav';
+import { DataBanners } from './DataBanners';
 
 export function AppLayout() {
   return (
@@ -31,6 +32,7 @@ export function AppLayout() {
         <p className="mt-auto px-2 text-xs text-slate-500">Post-session study only</p>
       </aside>
       <main className="min-w-0 flex-1 overflow-auto p-8">
+        <DataBanners />
         <Outlet />
       </main>
     </div>

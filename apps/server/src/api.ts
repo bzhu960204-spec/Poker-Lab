@@ -1,0 +1,150 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  type Hand,
+  type ImportBatch,
+  type LibraryInfo,
+  type RangeChart,
+  type RestoreMode,
+  isLibraryBackup,
+} from '@nutsight/core';
+import { createSnapshot, listSnapshots } from './snapshots';
+import type { LibraryStore } from './store';
+
+export interface ApiOptions {
+  store: LibraryStore;
+  backupsDir: string;
+}
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  const text = Buffer.concat(chunks).toString('utf8');
+  if (!text) throw new HttpError(400, 'Request body is empty');
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new HttpError(400, 'Request body is not valid JSON');
+  }
+}
+
+function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
+  const json = body === undefined ? '' : JSON.stringify(body);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+  res.end(json);
+}
+
+const isArrayOf = <T>(x: unknown, check: (v: unknown) => boolean): x is T[] => Array.isArray(x) && x.every(check);
+const isHand = (h: unknown) => {
+  const x = h as Hand;
+  return typeof x?.id === 'string' && typeof x.ohh?.start_date_utc === 'string' && typeof x.ext?.importedAt === 'string';
+};
+const isChart = (c: unknown) => {
+  const x = c as RangeChart;
+  return typeof x?.id === 'string' && typeof x.name === 'string' && typeof x.updatedAt === 'string' && !!x.context;
+};
+
+/**
+ * JSON API under /api. Returns false for requests it does not handle (anything outside /api),
+ * so it can be combined with static file serving or used as dev-server middleware.
+ */
+export function createApiHandler({ store, backupsDir }: ApiOptions) {
+  const info = (): LibraryInfo => ({
+    dbPath: store.path,
+    backupsDir,
+    counts: store.counts(),
+    sites: store.sites(),
+    ...(store.latestHandId() ? { latestHandId: store.latestHandId() } : {}),
+    snapshots: listSnapshots(backupsDir),
+  });
+
+  async function route(req: IncomingMessage, res: ServerResponse, url: URL) {
+    const method = req.method ?? 'GET';
+    const parts = url.pathname.split('/').filter(Boolean).slice(1).map(decodeURIComponent);
+    const [resource, id, sub] = parts;
+
+    if (resource === 'info' && method === 'GET') return send(res, 200, info());
+
+    if (resource === 'hands') {
+      if (!id && method === 'GET') return send(res, 200, store.listHands());
+      if (!id && method === 'DELETE') {
+        store.clearHands();
+        return send(res, 200, { ok: true });
+      }
+      if (id === 'import' && method === 'POST') {
+        const body = (await readJson(req)) as { hands?: unknown; batch?: Omit<ImportBatch, 'id' | 'added' | 'duplicates'> };
+        if (!isArrayOf<Hand>(body.hands, isHand) || typeof body.batch?.importedAt !== 'string')
+          throw new HttpError(400, 'Expected { hands: Hand[], batch: { importedAt, sources, failures } }');
+        return send(res, 200, store.importHands(body.hands, body.batch));
+      }
+      if (id && !sub && method === 'GET') {
+        const hand = store.getHand(id);
+        return hand ? send(res, 200, hand) : send(res, 404, { error: `Hand ${id} not found` });
+      }
+      if (id && sub === 'neighbors' && method === 'GET') return send(res, 200, store.neighbors(id));
+    }
+
+    if (resource === 'import-batches' && method === 'GET') {
+      const limit = Number(url.searchParams.get('limit') ?? '') || undefined;
+      return send(res, 200, store.listBatches(limit));
+    }
+
+    if (resource === 'charts') {
+      if (!id && method === 'GET') return send(res, 200, store.listCharts());
+      if (!id && method === 'PUT') {
+        const body = await readJson(req);
+        if (!isArrayOf<RangeChart>(body, isChart)) throw new HttpError(400, 'Expected RangeChart[]');
+        return send(res, 200, { written: store.putCharts(body) });
+      }
+      if (id && method === 'GET') {
+        const chart = store.getChart(id);
+        return chart ? send(res, 200, chart) : send(res, 404, { error: `Chart ${id} not found` });
+      }
+      if (id && method === 'DELETE') return send(res, 200, { deleted: store.deleteChart(id) });
+    }
+
+    if (resource === 'backup' && method === 'GET') {
+      const backup = store.exportAll();
+      return send(res, 200, backup, {
+        'Content-Disposition': `attachment; filename="nutsight-backup-${backup.exportedAt.slice(0, 10)}.json"`,
+      });
+    }
+
+    if (resource === 'restore' && method === 'POST') {
+      const mode = (url.searchParams.get('mode') ?? 'merge') as RestoreMode;
+      if (mode !== 'merge' && mode !== 'replace') throw new HttpError(400, 'mode must be "merge" or "replace"');
+      const body = await readJson(req);
+      if (!isLibraryBackup(body)) throw new HttpError(400, 'Not a Nutsight backup file (kind "nutsight-backup", version 1)');
+      if (!body.hands.every(isHand) || !body.charts.every(isChart)) throw new HttpError(400, 'Backup contains invalid records');
+      // Keep a copy of the current state before overwriting anything.
+      if (mode === 'replace' && (store.counts().hands || store.counts().charts)) createSnapshot(store, backupsDir, 'manual');
+      return send(res, 200, store.restore(body, mode));
+    }
+
+    if (resource === 'snapshots' && method === 'POST') return send(res, 200, createSnapshot(store, backupsDir, 'manual'));
+
+    throw new HttpError(404, `No route for ${method} ${url.pathname}`);
+  }
+
+  return async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    if (url.pathname !== '/api' && !url.pathname.startsWith('/api/')) return false;
+    try {
+      await route(req, res, url);
+    } catch (e) {
+      const status = e instanceof HttpError ? e.status : 500;
+      if (status === 500) console.error(e);
+      if (!res.headersSent) send(res, status, { error: (e as Error).message });
+      else res.end();
+    }
+    return true;
+  };
+}

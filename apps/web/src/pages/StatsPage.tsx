@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
+import { Link } from 'react-router';
 import {
+  type DeviationCounts,
+  type DeviationSummary,
   type Ratio,
   type StatKey,
   type StatsReport,
   type StatsSummary,
   POSITIONS,
+  SEVERITIES,
   STAT_KEYS,
   STAT_LABELS,
   aggressionFactor,
@@ -13,7 +16,9 @@ import {
   bb100,
   ratio,
 } from '@nutsight/core';
-import { db } from '../db';
+import { SEVERITY_STYLE, useInaccuracyThreshold } from '../lib/analysis';
+import { useDataRevision } from '../lib/data';
+import { useLibraryInfo } from '../lib/queries';
 import type { StatsFilters, StatsWorkerRequest, StatsWorkerResponse } from '../workers/stats.worker';
 
 const EMPTY: StatsFilters = { site: '', game: '', from: '', to: '' };
@@ -27,15 +32,19 @@ const signed = (x: number, d = 1) => `${x > 0 ? '+' : ''}${x.toFixed(d)}`;
 export function StatsPage() {
   const [filters, setFilters] = useState<StatsFilters>(EMPTY);
   const [report, setReport] = useState<StatsReport>();
+  const [deviations, setDeviations] = useState<DeviationSummary>();
+  const [threshold] = useInaccuracyThreshold();
   const [elapsed, setElapsed] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const worker = useRef<Worker | null>(null);
   const runId = useRef(0);
 
-  // Recompute whenever the hand library changes.
-  const version = useLiveQuery(async () => `${await db.hands.count()}:${(await db.importBatches.orderBy('importedAt').last())?.id ?? 0}`, []);
-  const sites = useLiveQuery(() => db.hands.orderBy('ohh.site_name').uniqueKeys(), []);
+  // Recompute whenever the hand or chart library changes (here, or in another tab).
+  const info = useLibraryInfo();
+  const revision = useDataRevision(['hands', 'charts']);
+  const version = info ? `${revision}|${info.counts.hands}:${info.counts.importBatches}:${info.counts.charts}` : undefined;
+  const sites = info?.sites;
 
   useEffect(() => {
     const w = new Worker(new URL('../workers/stats.worker.ts', import.meta.url), { type: 'module' });
@@ -47,6 +56,7 @@ export function StatsPage() {
       else {
         setError(undefined);
         setReport(e.data.report);
+        setDeviations(e.data.deviations);
       }
     };
     worker.current = w;
@@ -58,10 +68,10 @@ export function StatsPage() {
     const id = ++runId.current;
     const t = setTimeout(() => {
       setBusy(true);
-      worker.current?.postMessage({ id, filters } satisfies StatsWorkerRequest);
+      worker.current?.postMessage({ id, filters, inaccuracyThreshold: threshold } satisfies StatsWorkerRequest);
     }, 0);
     return () => clearTimeout(t);
-  }, [filters, version]);
+  }, [filters, version, threshold]);
 
   const set = <K extends keyof StatsFilters>(k: K, v: StatsFilters[K]) => setFilters((f) => ({ ...f, [k]: v }));
   const hero = report?.hero;
@@ -124,6 +134,7 @@ export function StatsPage() {
           </section>
 
           <PositionTable report={report} />
+          {deviations && <DeviationSection s={deviations} />}
           <OpponentsTable report={report} />
         </>
       )}
@@ -257,6 +268,97 @@ function SummaryRow({ label, s, bold }: { label: string; s: StatsSummary; bold?:
       <td className={`py-1.5 text-right ${s.netBB >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>{signed(s.netBB)}</td>
       <td className={`py-1.5 text-right ${s.netBB >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>{signed(bb100(s))}</td>
     </tr>
+  );
+}
+
+const SCENARIO_ORDER = ['RFI', 'vs-limp', 'vs-RFI', 'vs-3bet', 'vs-4bet+'] as const;
+const share = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(1)}%` : '—');
+
+function DeviationSection({ s }: { s: DeviationSummary }) {
+  const [threshold, setThreshold] = useInaccuracyThreshold();
+  const deviating = s.counts.error + s.counts.inaccuracy + s.counts.sizing;
+  return (
+    <section className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+      <div className="mb-3 flex flex-wrap items-center gap-3">
+        <h2 className="font-semibold">Preflop vs charts</h2>
+        <span className="text-xs text-slate-500">
+          {s.graded} of {s.decisions} hero decisions matched a chart ({share(s.graded, s.decisions)})
+        </span>
+        <label className="ml-auto flex items-center gap-1 text-xs text-slate-400" title="Actions the chart plays less often than this are inaccuracies">
+          Inaccuracy below
+          <input
+            type="number"
+            min={0}
+            max={100}
+            step={1}
+            value={Math.round(threshold * 100)}
+            onChange={(e) => setThreshold(Number(e.target.value) / 100)}
+            className="input w-16"
+          />
+          %
+        </label>
+      </div>
+      {s.graded === 0 ? (
+        <p className="text-sm text-slate-400">
+          No decisions matched a chart. <Link to="/ranges" className="text-emerald-400 hover:underline">Import or create range charts</Link>{' '}
+          whose position, preflop line and stack depth fit your hands.
+        </p>
+      ) : (
+        <>
+          <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
+            <Link to="/hands?deviation=deviation" className="rounded-lg bg-slate-800/60 px-3 py-2 hover:bg-slate-800">
+              <p className="text-[11px] uppercase tracking-wide text-slate-400">Deviation rate</p>
+              <p className="text-lg font-semibold tabular-nums">{share(deviating, s.graded)}</p>
+              <p className="text-[10px] text-slate-500">{deviating}/{s.graded} graded</p>
+            </Link>
+            {SEVERITIES.map((k) => (
+              <Link key={k} to={`/hands?deviation=${k}`} className="rounded-lg bg-slate-800/60 px-3 py-2 hover:bg-slate-800">
+                <p className="text-[11px] uppercase tracking-wide text-slate-400">{SEVERITY_STYLE[k].label}</p>
+                <p className="text-lg font-semibold tabular-nums">{share(s.counts[k], s.graded)}</p>
+                <p className="text-[10px] text-slate-500">{s.counts[k]} decisions</p>
+              </Link>
+            ))}
+          </div>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <DeviationTable title="Scenario" rows={SCENARIO_ORDER.filter((k) => s.byScenario[k]).map((k) => [k, s.byScenario[k]!])} />
+            <DeviationTable title="Position" rows={POSITIONS.filter((k) => s.byPosition[k]).map((k) => [k, s.byPosition[k]!])} />
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function DeviationTable({ title, rows }: { title: string; rows: (readonly [string, DeviationCounts])[] }) {
+  return (
+    <table className="w-full text-sm tabular-nums">
+      <thead className="text-left text-xs uppercase text-slate-400">
+        <tr>
+          <th className="pb-2">{title}</th>
+          <th className="pb-2 text-right">Decisions</th>
+          <th className="pb-2 text-right">Graded</th>
+          {SEVERITIES.map((k) => (
+            <th key={k} className="pb-2 text-right">
+              {SEVERITY_STYLE[k].label}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(([label, c]) => (
+          <tr key={label} className="border-t border-slate-800">
+            <td className="py-1.5">{label}</td>
+            <td className="py-1.5 text-right">{c.decisions}</td>
+            <td className="py-1.5 text-right">{c.graded}</td>
+            {SEVERITIES.map((k) => (
+              <td key={k} className="py-1.5 text-right" title={`${c.counts[k]}/${c.graded}`}>
+                {share(c.counts[k], c.graded)}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 

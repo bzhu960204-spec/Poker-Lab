@@ -1,5 +1,4 @@
 import { useMemo, useRef, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { useNavigate, useParams } from 'react-router';
 import {
   type ChartScenario,
@@ -12,7 +11,7 @@ import {
   stackLabel,
 } from '@nutsight/core';
 import sampleLibrary from '../../../../docs/import-formats/chart-library.example.json?raw';
-import { db } from '../db';
+import { deleteChart, saveCharts, useCharts } from '../lib/queries';
 import { ChartEditor } from '../components/ChartEditor';
 
 const SCENARIO_ORDER: ChartScenario[] = ['RFI', 'vs-limp', 'vs-RFI', 'vs-3bet', 'vs-4bet+'];
@@ -39,8 +38,11 @@ export function RangesPage() {
   const { id } = useParams();
   const selectedId = id ? decodeURIComponent(id) : undefined;
   const navigate = useNavigate();
-  const charts = useLiveQuery(() => db.charts.toArray(), []);
-  const selected = useLiveQuery(() => (selectedId ? db.charts.get(selectedId) : undefined), [selectedId]);
+  const charts = useCharts();
+  const selected = useMemo(
+    () => (selectedId && charts ? (charts.find((c) => c.id === selectedId) ?? null) : undefined),
+    [charts, selectedId],
+  );
   const [query, setQuery] = useState('');
   const [reports, setReports] = useState<ImportReport[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -52,7 +54,7 @@ export function RangesPage() {
     const out: ImportReport[] = [];
     for (const src of sources) {
       const r = importStudyJson(src.text);
-      if (r.charts.length) await db.charts.bulkPut(r.charts);
+      if (r.charts.length) await saveCharts(r.charts);
       out.push({ name: r.libraryName ?? src.name, added: r.charts.length, warnings: r.warnings, errors: r.errors });
     }
     setReports(out);
@@ -65,7 +67,7 @@ export function RangesPage() {
       actions: [{ key: 'raise' }],
     });
     chart.id = `user:${Date.now().toString(36)}`;
-    await db.charts.put(chart);
+    await saveCharts([chart]);
     open(chart.id);
   };
 
@@ -182,20 +184,20 @@ export function RangesPage() {
             key={`${selected.id}@${selected.updatedAt}`}
             chart={selected}
             onSave={async (c) => {
-              await db.charts.put({ ...c, updatedAt: new Date().toISOString() });
+              await saveCharts([{ ...c, updatedAt: new Date().toISOString() }]);
             }}
             onDelete={async () => {
-              await db.charts.delete(selected.id);
+              await deleteChart(selected.id);
               navigate('/ranges');
             }}
             onDuplicate={async (c) => {
               const copy = { ...c, id: `user:${Date.now().toString(36)}`, name: `${c.name} (copy)`, library: undefined, updatedAt: new Date().toISOString() };
-              await db.charts.put(copy);
+              await saveCharts([copy]);
               open(copy.id);
             }}
             onExport={(c) => download(`${fileSafe(c.name)}.json`, exportChartLibrary(c.library ?? MY_CHARTS, [c], c.source))}
           />
-        ) : selectedId && selected === undefined && charts ? (
+        ) : selected === null ? (
           <p className="text-slate-400">Chart not found.</p>
         ) : (
           <EmptyState />

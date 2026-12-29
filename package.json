@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
   "workspaces": [
     "packages/*",
     "apps/*"
@@ -10,6 +13,7 @@
   "scripts": {
     "dev": "npm run dev -w @nutsight/web",
     "build": "npm run build -w @nutsight/web",
+    "start": "npm run start -w @nutsight/server -- --web",
     "test": "vitest run",
     "test:watch": "vitest",
     "bench": "npm run bench -w @nutsight/core",

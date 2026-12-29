@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { Link, Navigate, useNavigate, useParams } from 'react-router';
-import { type ReplayStreet, type TableState, buildReplay, describeEvent, streetStartIndices } from '@nutsight/core';
-import { db } from '../db';
+import { type ReplayStreet, type TableState, analyzeHand, buildReplay, describeEvent, streetStartIndices } from '@nutsight/core';
+import { api } from '../api';
 import { PokerTable } from '../components/PokerTable';
 import { formatAmount, useAmountUnit } from '../lib/amount';
+import { DecisionCard, SeverityBadge } from '../components/Deviation';
+import { decisionTitle, useDeviationAnalysis } from '../lib/analysis';
+import { useApi } from '../lib/data';
 import { gameLabel } from '../lib/handLabels';
+import { useHand, useLibraryInfo } from '../lib/queries';
 
 const SPEEDS = [
   { label: '0.5×', ms: 1600 },
@@ -16,16 +19,15 @@ const STREETS: ReplayStreet[] = ['Start', 'Flop', 'Turn', 'River', 'Showdown', '
 
 /** /replayer without an id opens the most recent hand. */
 export function ReplayerIndexPage() {
-  const latest = useLiveQuery(() => db.hands.orderBy('ohh.start_date_utc').last(), []);
-  const count = useLiveQuery(() => db.hands.count(), []);
-  if (count === 0)
+  const info = useLibraryInfo();
+  if (info?.counts.hands === 0)
     return (
       <p className="text-slate-400">
         No hands yet. <Link to="/import" className="text-emerald-400 hover:underline">Import some</Link> first.
       </p>
     );
-  if (!latest) return <p className="text-slate-400">Loading…</p>;
-  return <Navigate to={`/replayer/${encodeURIComponent(latest.id)}`} replace />;
+  if (!info?.latestHandId) return <p className="text-slate-400">Loading…</p>;
+  return <Navigate to={`/replayer/${encodeURIComponent(info.latestHandId)}`} replace />;
 }
 
 export function ReplayerPage() {
@@ -36,7 +38,7 @@ export function ReplayerPage() {
 
 function ReplayerView({ id }: { id: string }) {
   const navigate = useNavigate();
-  const hand = useLiveQuery(() => db.hands.get(id), [id]);
+  const hand = useHand(id);
   const [unit, setUnit] = useAmountUnit();
   const [step, setStep] = useState(0);
   const [playRequested, setPlaying] = useState(false);
@@ -48,16 +50,14 @@ function ReplayerView({ id }: { id: string }) {
   const streetIdx = useMemo(() => streetStartIndices(steps), [steps]);
   const last = Math.max(0, steps.length - 1);
   const playing = playRequested && step < last;
+  const { matcher, options } = useDeviationAnalysis();
+  const analysis = useMemo(() => (hand && matcher ? analyzeHand(hand, matcher, options) : undefined), [hand, matcher, options]);
+  const decisionByAction = useMemo(
+    () => new Map((analysis?.decisions ?? []).map((d) => [d.spot.actionNumber, d])),
+    [analysis],
+  );
 
-  const neighbors = useLiveQuery(async () => {
-    if (!hand) return {};
-    const t = hand.ohh.start_date_utc;
-    const [prev, next] = await Promise.all([
-      db.hands.where('ohh.start_date_utc').below(t).last(),
-      db.hands.where('ohh.start_date_utc').above(t).first(),
-    ]);
-    return { prev: prev?.id, next: next?.id };
-  }, [hand]);
+  const neighbors = useApi(`neighbors:${id}`, () => api.neighbors(id), ['hands']);
 
   useEffect(() => {
     if (!playing) return;
@@ -99,6 +99,9 @@ function ReplayerView({ id }: { id: string }) {
   const fmt = (n: number) =>
     formatAmount(n, unit, ohh.big_blind_amount, { currency: ohh.currency, tournament: ohh.tournament });
   const nextName = state.next ? state.seats.find((s) => s.playerId === state.next!.playerId)?.name : undefined;
+  // The decision just made on this step, otherwise the one about to be made.
+  const activeDecision =
+    decisionByAction.get(state.actionNumber ?? -1) ?? decisionByAction.get(steps[step + 1]?.actionNumber ?? -1);
 
   return (
     <div className="flex flex-col gap-4">
@@ -222,23 +225,38 @@ function ReplayerView({ id }: { id: string }) {
             )}
           </section>
 
+          {analysis && analysis.decisions.length > 0 && (
+            <section className="rounded-lg bg-slate-900 p-3 text-sm">
+              <h2 className="mb-2 font-medium text-slate-300">Preflop vs chart</h2>
+              <div className="flex flex-col gap-2">
+                {analysis.decisions.map((d) => (
+                  <DecisionCard key={d.spot.actionNumber} d={d} active={d === activeDecision} />
+                ))}
+              </div>
+            </section>
+          )}
+
           <section className="rounded-lg bg-slate-900 p-3 text-sm">
             <h2 className="mb-2 font-medium text-slate-300">Action log</h2>
             <ol ref={logRef} className="max-h-80 space-y-0.5 overflow-y-auto pr-1">
-              {steps.map((s) => (
-                <li key={s.index}>
-                  <button
-                    type="button"
-                    data-current={s.index === step}
-                    onClick={() => go(s.index)}
-                    className={`w-full rounded px-2 py-0.5 text-left ${
-                      s.index === step ? 'bg-emerald-500/20 text-emerald-200' : s.actorId === undefined ? 'text-amber-200/80 hover:bg-slate-800' : 'text-slate-300 hover:bg-slate-800'
-                    }`}
-                  >
-                    {describeEvent(s.event, fmt)}
-                  </button>
-                </li>
-              ))}
+              {steps.map((s) => {
+                const d = s.actionNumber !== undefined ? decisionByAction.get(s.actionNumber) : undefined;
+                return (
+                  <li key={s.index}>
+                    <button
+                      type="button"
+                      data-current={s.index === step}
+                      onClick={() => go(s.index)}
+                      className={`flex w-full items-center gap-2 rounded px-2 py-0.5 text-left ${
+                        s.index === step ? 'bg-emerald-500/20 text-emerald-200' : s.actorId === undefined ? 'text-amber-200/80 hover:bg-slate-800' : 'text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <span className="min-w-0 flex-1">{describeEvent(s.event, fmt)}</span>
+                      {d?.severity && <SeverityBadge severity={d.severity} title={decisionTitle(d)} />}
+                    </button>
+                  </li>
+                );
+              })}
             </ol>
           </section>
           <p className="text-xs text-slate-500">Keys: ← → step · Space play · Home/End · PgUp/PgDn change hand</p>

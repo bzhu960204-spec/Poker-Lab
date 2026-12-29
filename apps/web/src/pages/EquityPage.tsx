@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { useSearchParams } from 'react-router';
 import {
   type EquityResult,
@@ -12,7 +11,7 @@ import {
   preflopEquity,
   preflopMatrixInfo,
 } from '@nutsight/core';
-import { db } from '../db';
+import { useCharts } from '../lib/queries';
 import { PlayingCard } from '../components/PlayingCard';
 import type { EquityWorkerRequest, EquityWorkerResponse } from '../workers/equity.worker';
 
@@ -179,7 +178,7 @@ function PlayerRow({
   onEnter: () => void;
 }) {
   const parsed = useMemo(() => parseRange(value), [value]);
-  const charts = useLiveQuery(() => db.charts.orderBy('name').toArray(), []);
+  const charts = useCharts(); // sorted by name
   return (
     <div className="flex items-center gap-2">
       <span className="h-8 w-1.5 rounded" style={{ background: color }} />

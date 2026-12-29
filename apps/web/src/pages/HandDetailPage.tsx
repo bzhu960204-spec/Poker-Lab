@@ -1,20 +1,27 @@
 import { useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { Link, useParams } from 'react-router';
-import { computePositions, exportOhh, narrateHand } from '@nutsight/core';
-import { db } from '../db';
+import { analyzeHand, computePositions, exportOhh, narrateHand } from '@nutsight/core';
 import { CardList } from '../components/PlayingCard';
 import { formatAmount, useAmountUnit } from '../lib/amount';
+import { DecisionCard, SeverityBadge } from '../components/Deviation';
+import { decisionTitle, useDeviationAnalysis } from '../lib/analysis';
 import { gameLabel } from '../lib/handLabels';
+import { useHand } from '../lib/queries';
 
 export function HandDetailPage() {
   const { id } = useParams();
-  const hand = useLiveQuery(() => db.hands.get(id ?? ''), [id]);
+  const hand = useHand(id);
   const [unit, setUnit] = useAmountUnit();
   const [tab, setTab] = useState<'actions' | 'raw' | 'json'>('actions');
 
   const rounds = useMemo(() => (hand ? narrateHand(hand.ohh) : []), [hand]);
   const positions = useMemo(() => (hand ? computePositions(hand.ohh) : new Map()), [hand]);
+  const { matcher, options } = useDeviationAnalysis();
+  const analysis = useMemo(() => (hand && matcher ? analyzeHand(hand, matcher, options) : undefined), [hand, matcher, options]);
+  const decisionByAction = useMemo(
+    () => new Map((analysis?.decisions ?? []).map((d) => [d.spot.actionNumber, d])),
+    [analysis],
+  );
 
   if (hand === undefined) return <p className="text-slate-400">Loading…</p>;
   if (!hand) return <p className="text-slate-400">Hand not found.</p>;
@@ -98,6 +105,17 @@ export function HandDetailPage() {
         </ul>
       )}
 
+      {analysis && analysis.decisions.length > 0 && (
+        <section className="text-sm">
+          <h2 className="mb-2 font-medium text-slate-300">Preflop vs chart</h2>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {analysis.decisions.map((d) => (
+              <DecisionCard key={d.spot.actionNumber} d={d} />
+            ))}
+          </div>
+        </section>
+      )}
+
       <section className="overflow-x-auto rounded-lg border border-slate-800">
         <table className="w-full text-sm">
           <thead className="bg-slate-900 text-left text-xs uppercase text-slate-400">
@@ -162,6 +180,10 @@ export function HandDetailPage() {
                       {a.amount ? <span>{fmt(a.toAmount ?? a.amount)}</span> : null}
                       {a.action.is_allin && <span className="rounded bg-red-900/70 px-1.5 text-xs text-red-200">all-in</span>}
                       {a.action.cards && <CardList cards={a.action.cards} />}
+                      {(() => {
+                        const d = decisionByAction.get(a.action.action_number);
+                        return d?.severity ? <SeverityBadge severity={d.severity} title={decisionTitle(d)} /> : null;
+                      })()}
                     </li>
                   ))}
                 {r.returned && (

@@ -1,15 +1,18 @@
 import { useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { Link, useNavigate } from 'react-router';
-import { type Hand, POSITIONS, comboIndex, parseCard, parseRange } from '@nutsight/core';
-import { db } from '../db';
+import { Link, useNavigate, useSearchParams } from 'react-router';
+import { type Hand, type HandAnalysis, POSITIONS, analyzeHand, comboIndex, parseCard, parseRange } from '@nutsight/core';
 import { CardList } from '../components/PlayingCard';
 import { formatAmount, useAmountUnit } from '../lib/amount';
+import { SeverityBadge } from '../components/Deviation';
+import { decisionTitle, useDeviationAnalysis } from '../lib/analysis';
 import { gameLabel } from '../lib/handLabels';
+import { useHands, useLibraryInfo } from '../lib/queries';
 
 const PAGE_SIZE = 50;
 const SCENARIOS = ['RFI', 'vs-limp', 'vs-RFI', 'vs-3bet', 'vs-4bet+', 'walk'];
 const POT_TYPES = ['walk', 'limped', 'SRP', '3bet', '4bet+'];
+/** "deviation" = error, inaccuracy or sizing; "no chart" = hero decided preflop but nothing was graded. */
+const DEVIATIONS = ['deviation', 'error', 'inaccuracy', 'sizing', 'ok', 'no chart'];
 
 interface Filters {
   site: string;
@@ -19,15 +22,29 @@ interface Filters {
   potType: string;
   range: string;
   result: '' | 'won' | 'lost';
+  deviation: string;
 }
 
-const EMPTY: Filters = { site: '', game: '', position: '', scenario: '', potType: '', range: '', result: '' };
+const EMPTY: Filters = { site: '', game: '', position: '', scenario: '', potType: '', range: '', result: '', deviation: '' };
+
+function matchesDeviation(a: HandAnalysis | undefined, filter: string): boolean {
+  if (!filter) return true;
+  if (!a) return false;
+  if (filter === 'no chart') return a.decisions.length > 0 && !a.worst;
+  if (filter === 'deviation') return !!a.worst && a.worst !== 'ok';
+  return a.worst === filter;
+}
 
 export function HandsPage() {
-  const [filters, setFilters] = useState<Filters>(EMPTY);
+  const [searchParams] = useSearchParams();
+  const [filters, setFilters] = useState<Filters>(() => ({
+    ...EMPTY,
+    deviation: DEVIATIONS.includes(searchParams.get('deviation') ?? '') ? searchParams.get('deviation')! : '',
+  }));
   const [page, setPage] = useState(0);
   const [unit, setUnit] = useAmountUnit();
   const navigate = useNavigate();
+  const { matcher, options } = useDeviationAnalysis();
 
   const rangeWeights = useMemo(() => {
     if (!filters.range.trim()) return undefined;
@@ -35,7 +52,9 @@ export function HandsPage() {
     return r.errors.length ? undefined : r.weights;
   }, [filters.range]);
 
-  const hands = useLiveQuery(async () => {
+  const allHands = useHands();
+  const loaded = useMemo(() => {
+    if (!allHands) return undefined;
     const pred = (h: Hand) => {
       const { ohh, ext } = h;
       if (filters.site && ohh.site_name !== filters.site) return false;
@@ -52,10 +71,22 @@ export function HandsPage() {
       }
       return true;
     };
-    return db.hands.orderBy('ohh.start_date_utc').reverse().filter(pred).toArray();
-  }, [filters, rangeWeights]);
+    // Newest first.
+    return allHands.filter(pred).reverse();
+  }, [allHands, filters.site, filters.game, filters.position, filters.scenario, filters.potType, filters.result, rangeWeights]);
 
-  const sites = useLiveQuery(() => db.hands.orderBy('ohh.site_name').uniqueKeys(), []);
+  const analyses = useMemo(() => {
+    const m = new Map<string, HandAnalysis>();
+    if (allHands && matcher) for (const h of allHands) m.set(h.id, analyzeHand(h, matcher, options));
+    return m;
+  }, [allHands, matcher, options]);
+
+  const hands = useMemo(
+    () => (filters.deviation && !matcher ? undefined : loaded?.filter((h) => matchesDeviation(analyses.get(h.id), filters.deviation))),
+    [loaded, analyses, matcher, filters.deviation],
+  );
+
+  const sites = useLibraryInfo()?.sites;
 
   const summary = useMemo(() => {
     if (!hands) return undefined;
@@ -118,6 +149,7 @@ export function HandsPage() {
           label="Result"
           options={['won', 'lost']}
         />
+        <Select value={filters.deviation} onChange={(v) => set('deviation', v)} label="Preflop vs chart" options={DEVIATIONS} />
         <input
           value={filters.range}
           onChange={(e) => set('range', e.target.value)}
@@ -150,6 +182,7 @@ export function HandsPage() {
                 <th className="px-3 py-2">Board</th>
                 <th className="px-3 py-2">Scenario</th>
                 <th className="px-3 py-2">Pot</th>
+                <th className="px-3 py-2" title="Hero's preflop play vs the chart library">Chart</th>
                 <th className="px-3 py-2 text-right">Net</th>
               </tr>
             </thead>
@@ -174,6 +207,9 @@ export function HandsPage() {
                   </td>
                   <td className="px-3 py-1.5 text-slate-300">{h.ext.preflopScenario ?? '—'}</td>
                   <td className="px-3 py-1.5 text-slate-300">{h.ext.potType}</td>
+                  <td className="px-3 py-1.5">
+                    <DeviationCell a={analyses.get(h.id)} />
+                  </td>
                   <td
                     className={`whitespace-nowrap px-3 py-1.5 text-right font-medium ${
                       (h.ext.heroNet ?? 0) > 0 ? 'text-emerald-400' : (h.ext.heroNet ?? 0) < 0 ? 'text-red-400' : 'text-slate-400'
@@ -219,6 +255,13 @@ export function HandsPage() {
       )}
     </div>
   );
+}
+
+function DeviationCell({ a }: { a?: HandAnalysis }) {
+  if (!a || a.decisions.length === 0) return null;
+  const title = a.decisions.map(decisionTitle).join('\n');
+  if (!a.worst) return <span className="text-xs text-slate-500" title={title}>no chart</span>;
+  return <SeverityBadge severity={a.worst} title={title} />;
 }
 
 function Select({
